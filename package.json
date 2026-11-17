@@ -1,0 +1,30 @@
+{
+  "name": "settleup",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "concurrently -k -n api,web \"node server/index.js\" \"vite --host 127.0.0.1\"",
+    "start:api": "node server/index.js",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "bootstrap": "^5.3.7",
+    "country-to-currency": "^3.0.2",
+    "dotenv": "^17.2.3",
+    "express": "^5.3.0",
+    "lucide-react": "^0.468.0",
+    "maplibre-gl": "^6.19.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^5.2.0",
+    "concurrently": "^10.0.7",
+    "vite": "^6.2.7"
+  },
+  "allowScripts": {
+    "esbuild@0.25.12": true
+  }
+}

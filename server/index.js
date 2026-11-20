@@ -22,8 +22,8 @@ let lastPhotonRequestAt = 0;
 
 app.use(express.json({ limit: '16kb' }));
 
-function jsonResponse(res, status, code, message) {
-  return res.status(status).json({ error: { code, message } });
+function jsonResponse(res, status, code, message, extra = {}) {
+  return res.status(status).json({ error: { code, message }, ...extra });
 }
 
 function clampText(value, maxLength) {
@@ -53,6 +53,19 @@ async function readUsage() {
 async function writeUsage(usage) {
   await mkdir(dirname(usageFile), { recursive: true });
   await writeFile(usageFile, JSON.stringify(usage, null, 2), 'utf8');
+}
+
+async function recordWebSearch(usage) {
+  const updatedUsage = { ...usage, webSearches: usage.webSearches + 1 };
+  try {
+    await writeUsage(updatedUsage);
+  } catch (error) {
+    console.error('Could not save Brave search usage:', error.message);
+    const usageError = new Error('The Brave search completed, but the local usage counter could not be saved. Pause web searches until storage is available.');
+    usageError.code = 'USAGE_SAVE_FAILED';
+    throw usageError;
+  }
+  Object.assign(usage, updatedUsage);
 }
 
 function usageStatus(used) {
@@ -121,7 +134,7 @@ app.get('/api/health', async (_req, res) => {
     res.json({
       ok: true,
       usage: usageStatus(usage.webSearches),
-      localAiConfigured: Boolean(process.env.OLLAMA_BASE_URL || process.env.OLLAMA_MODEL),
+      localAiConfigured: Boolean(ollamaBaseUrl && ollamaModel),
     });
   } catch {
     jsonResponse(res, 500, 'USAGE_UNAVAILABLE', 'Could not read the local usage counter.');
@@ -231,6 +244,81 @@ async function getOllamaModel() {
   }
 }
 
+async function requestOllamaChat(messages, { format, temperature = 0.2 } = {}) {
+  const body = {
+    model: ollamaModel,
+    stream: false,
+    think: false,
+    options: { temperature, num_predict: 320 },
+    messages,
+  };
+  if (format) body.format = format;
+
+  const response = await fetch(new URL('/api/chat', ollamaBaseUrl), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(180000),
+  });
+  if (!response.ok) throw new Error(`Local AI returned ${response.status}.`);
+  const data = await response.json();
+  const answer = clampText(data.message?.content, 6000);
+  if (!answer) throw new Error('The local AI returned an empty answer.');
+  return answer;
+}
+
+async function getOllamaSearchPlan({ category, question, location, origin = '' }) {
+  const content = await requestOllamaChat([
+    {
+      role: 'system',
+      content: 'You are SettleUp search running locally. Answer from stable general knowledge only. Never invent or name local venues, businesses, services, addresses, prices, hours, events, job openings, laws, eligibility rules, or links. If a question needs current, location-specific, available, official, or verifiable information, set needsWebSearch to true. If unsure, set it to true. When true, give only a short, broadly applicable next step; do not mention searches, missing information, or your capabilities. When false, give concise useful guidance in under 100 words without unsupported local claims. Return only a JSON object with exactly two fields: answer (a string) and needsWebSearch (a boolean). Do not use markdown or add other fields.',
+    },
+    {
+      role: 'user',
+      content: [
+        `Search category: ${category}`,
+        `Question: ${question}`,
+        `Selected location: ${location || 'not provided'}`,
+        `Starting location: ${origin || 'not provided'}`,
+      ].join('\n'),
+    },
+  ], { format: 'json', temperature: 0.1 });
+
+  let plan;
+  try {
+    plan = JSON.parse(content);
+  } catch {
+    throw new Error('The local AI returned an invalid search decision.');
+  }
+  if (!plan || typeof plan.needsWebSearch !== 'boolean' || typeof plan.answer !== 'string') {
+    throw new Error('The local AI returned an incomplete search decision.');
+  }
+
+  const answer = clampText(plan.answer, 6000);
+  if (!answer) throw new Error('The local AI returned an empty search answer.');
+  return { answer, needsWebSearch: plan.needsWebSearch };
+}
+
+async function createGuideAnswer(question, origin, destination, sources = []) {
+  const context = sources.length
+    ? `\n\nCurrent web sources (cite only these with [number]):\n${sources.map((source) => `[${source.id}] ${source.title}\n${source.description}\n${source.url}`).join('\n\n')}`
+    : '';
+  const userPrompt = [
+    `Current or starting location: ${origin || 'not provided'}.`,
+    `Location being explored: ${destination || 'not provided'}.`,
+    `Question: ${question}`,
+    context,
+  ].join('\n');
+
+  return requestOllamaChat([
+    {
+      role: 'system',
+      content: 'You are SettleUp, a practical guide for people settling in a new place. Give concise, actionable checklists of no more than five bullets and under 120 words. Return only the answer, not internal reasoning. For immigration, legal, employment, housing, or benefits questions, distinguish general information from advice and tell the user to confirm current rules with the relevant official authority. Never invent requirements, links, or citations. If web sources are provided, cite claims with their [number] and prioritize official government, consular, public-service, and established nonprofit sources. If no sources are provided, say you cannot verify current requirements and do not present guesses as current facts. Do not ask for passport numbers, account credentials, or other sensitive personal details.',
+    },
+    { role: 'user', content: userPrompt },
+  ], { temperature: 0.2 });
+}
+
 async function searchWeb(query) {
   if (!process.env.BRAVE_SEARCH_API_KEY) {
     const error = new Error('Web search is not configured.');
@@ -324,11 +412,30 @@ function buildResourceSearchQueries(category, topic, location) {
   };
 }
 
+function needsCurrentResourceSearch(category, topic) {
+  if (['housing', 'jobs', 'employment-support', 'community'].includes(category)) return true;
+  return /\b(current|latest|today|available|availability|listing|listings|opening|openings|local|regulations?|requirements?|eligibility|benefits?|licen[cs]e|permit|routes?|fares|schedules?|hours|addresses?|events?|services?|nearby|near me|where can i find|things to do|places to visit|parks?|museums?|restaurants?|libraries?|hospitals?|clinics?)\b/i.test(topic);
+}
+
+function getGeneralSearchGuidance(category) {
+  const guidance = {
+    housing: 'Compare the full cost, lease terms, and what is included. Verify the property and any payment request through the property manager’s official contact details before sharing documents or money.',
+    jobs: 'Use an employer’s official careers page or an established job board. Check work eligibility, credentials, pay, and conditions, and confirm the opening with the employer before applying.',
+    'employment-support': 'Start with official workforce services and established community organizations. Ask about eligibility, appointments, language support, and documents to bring.',
+    learning: 'For rules, services, schedules, or local activities, start with the relevant official agency or established community organization. Confirm dates, requirements, fees, and eligibility directly before acting.',
+    community: 'Check official city service directories, public libraries, community centers, and established nonprofits. Confirm hours, location, and eligibility directly before visiting.',
+    'settling-in guide': 'Start with the relevant official local agency and trusted community organizations. Verify dates, requirements, fees, and contact details directly before acting.',
+  };
+  return guidance[category] || guidance.learning;
+}
+
 async function handleResourceSearch(req, res, categoryOverride) {
   const topic = clampText(req.body?.topic, 180);
   const location = clampText(req.body?.location, 120);
   const category = categoryOverride || clampText(req.body?.category, 32);
+  const requestWebSearch = req.body?.requestWebSearch === true;
   const acknowledgedWarning = req.body?.acknowledgedWarning === true;
+  const reuseLocalPlan = requestWebSearch && req.body?.skipLocalAi === true;
   const categories = new Set(['housing', 'jobs', 'employment-support', 'learning', 'community']);
   if (!topic) return jsonResponse(res, 400, 'RESOURCE_SEARCH_TOPIC_REQUIRED', 'Enter a topic to search.');
   if (!location) return jsonResponse(res, 400, 'RESOURCE_SEARCH_LOCATION_REQUIRED', 'Choose a location before searching.');
@@ -341,14 +448,75 @@ async function handleResourceSearch(req, res, categoryOverride) {
     return jsonResponse(res, 500, 'USAGE_UNAVAILABLE', 'Could not read the local search usage counter.');
   }
 
+  let answer = clampText(req.body?.localAnswer, 6000);
+  let localAiFailed = reuseLocalPlan && req.body?.localAiFailed === true;
+  let needsWebSearch = reuseLocalPlan;
+  if (!reuseLocalPlan) {
+    try {
+      await getOllamaModel();
+      const plan = await getOllamaSearchPlan({ category, question: topic, location });
+      needsWebSearch = plan.needsWebSearch || needsCurrentResourceSearch(category, topic);
+      answer = needsWebSearch ? getGeneralSearchGuidance(category) : plan.answer;
+    } catch (error) {
+      console.error('Ollama resource search failed:', error.message);
+      localAiFailed = true;
+      needsWebSearch = true;
+    }
+  }
+
+  if (!requestWebSearch && localAiFailed) {
+    return jsonResponse(
+      res,
+      503,
+      'RESOURCE_GUIDANCE_UNAVAILABLE',
+      'A helpful starting point is temporarily unavailable. Try again or request current web sources.',
+      {
+        answer: '',
+        sources: [],
+        localAiFailed: true,
+        needsWebSearch: true,
+        searchProvider: '',
+        usage: usageStatus(usage.webSearches),
+      },
+    );
+  }
+
+  if (!requestWebSearch) {
+    return res.json({
+      topic,
+      location,
+      category,
+      answer,
+      sources: [],
+      fallbackUsed: false,
+      localAiFailed: false,
+      needsWebSearch,
+      searchProvider: 'ollama',
+      usage: usageStatus(usage.webSearches),
+    });
+  }
+
+  const fallbackStatus = {
+    answer,
+    localAiFailed,
+    needsWebSearch: true,
+    searchProvider: localAiFailed ? 'brave-fallback' : 'ollama',
+    usage: usageStatus(usage.webSearches),
+  };
   if (!process.env.BRAVE_SEARCH_API_KEY) {
-    return jsonResponse(res, 503, 'RESOURCE_SEARCH_NOT_CONFIGURED', 'In-app search needs a Brave Search API key in .env.local. No search was made.');
+    return jsonResponse(
+      res,
+      503,
+      'RESOURCE_SEARCH_NOT_CONFIGURED',
+      'Current web sources are not configured yet.',
+      fallbackStatus,
+    );
   }
   if (freeSearchLimit === 0) {
-    return jsonResponse(res, 403, 'WEB_SEARCH_DISABLED', 'In-app web search is disabled until a free monthly search limit is configured.');
+    return jsonResponse(res, 403, 'WEB_SEARCH_DISABLED', 'Current web searches are disabled until a monthly limit is configured.', fallbackStatus);
   }
   if (usage.webSearches >= freeSearchLimit) {
-    return jsonResponse(res, 429, 'FREE_SEARCH_LIMIT_REACHED', 'The free monthly web-search limit has been reached. No paid search was made.');
+    return jsonResponse(res, 429, 'FREE_SEARCH_LIMIT_REACHED', 'The free monthly web-search limit has been reached. No search was made.', fallbackStatus);
   }
 
   const warningThreshold = Math.max(1, Math.ceil(freeSearchLimit * 0.8));
@@ -356,16 +524,21 @@ async function handleResourceSearch(req, res, categoryOverride) {
     return res.status(409).json({
       error: {
         code: 'FREE_SEARCH_WARNING',
-        message: `This in-app search will use one of your last ${freeSearchLimit - usage.webSearches} free searches this month. A government-focused follow-up may run if no direct results are found. No paid fallback is enabled.`,
+        message: `This lookup will use one of your last ${freeSearchLimit - usage.webSearches} free web searches this month. Continue?`,
       },
-      usage: usageStatus(usage.webSearches),
+      ...fallbackStatus,
+      skipLocalAi: true,
     });
   }
 
+  let searchCounted = false;
+  let sources = [];
+  let fallbackUsed = false;
   try {
     const queries = buildResourceSearchQueries(category, topic, location);
-    let sources = await searchWeb(queries.primary);
-    let fallbackUsed = false;
+    sources = await searchWeb(queries.primary);
+    await recordWebSearch(usage);
+    searchCounted = true;
     if (sources.length === 0) {
       const governmentSources = await searchWeb(queries.governmentFallback);
       sources = governmentSources.filter((source) => source.isGovernmentSource);
@@ -373,24 +546,41 @@ async function handleResourceSearch(req, res, categoryOverride) {
     }
     sources.sort((left, right) => Number(right.isGovernmentSource) - Number(left.isGovernmentSource));
     sources = sources.map((source, index) => ({ ...source, id: index + 1 }));
-    usage.webSearches += 1;
-    await writeUsage(usage);
     res.json({
       topic,
       location,
       category,
+      answer: localAiFailed ? 'Here are current sources you can review. Verify important details with the original source.' : answer,
       sources,
       fallbackUsed,
       fallbackLabel: fallbackUsed ? queries.fallbackLabel : '',
+      localAiFailed,
+      needsWebSearch: true,
+      searchProvider: localAiFailed ? 'brave-fallback' : 'ollama+brave',
       usage: usageStatus(usage.webSearches),
     });
   } catch (error) {
     console.error('In-app resource search failed:', error.message);
     const code = error.code || 'WEB_SEARCH_FAILED';
-    const status = code === 'WEB_SEARCH_NOT_CONFIGURED' ? 503 : code === 'WEB_SEARCH_LIMIT_REACHED' ? 429 : 502;
-    jsonResponse(res, status, code, code === 'WEB_SEARCH_NOT_CONFIGURED'
-      ? 'Add a free-tier Brave Search API key to .env.local to enable in-app searches. No search or charge was made.'
-      : 'The in-app search did not complete. No paid fallback is enabled.');
+    const status = code === 'WEB_SEARCH_NOT_CONFIGURED' ? 503
+      : code === 'WEB_SEARCH_LIMIT_REACHED' ? 429
+        : code === 'USAGE_SAVE_FAILED' ? 500 : 502;
+    const message = code === 'WEB_SEARCH_NOT_CONFIGURED'
+      ? 'Current web sources are not configured yet.'
+      : code === 'USAGE_SAVE_FAILED'
+        ? error.message
+        : searchCounted
+          ? 'The web lookup did not complete. Its use is reflected in the monthly counter.'
+          : 'The web lookup did not complete.';
+    jsonResponse(res, status, code, message, {
+      answer: localAiFailed ? '' : answer,
+      sources,
+      fallbackUsed,
+      localAiFailed,
+      needsWebSearch: true,
+      searchProvider: localAiFailed ? 'brave-fallback' : 'ollama',
+      usage: usageStatus(usage.webSearches),
+    });
   }
 }
 
@@ -401,98 +591,154 @@ app.post('/api/guide', async (req, res) => {
   const question = clampText(req.body?.question, 1200);
   const origin = clampText(req.body?.origin, 120);
   const destination = clampText(req.body?.destination, 120);
-  const includeWeb = req.body?.includeWeb === true;
+  const requestWebSearch = req.body?.requestWebSearch === true;
   const acknowledgedWarning = req.body?.acknowledgedWarning === true;
+  const reuseLocalPlan = requestWebSearch && req.body?.skipLocalAi === true;
   if (!question) return jsonResponse(res, 400, 'QUESTION_REQUIRED', 'Write a question before sending it.');
   if (question.length > 1200) return jsonResponse(res, 400, 'QUESTION_TOO_LONG', 'Keep the question under 1,200 characters.');
 
   let usage;
   try {
     usage = await readUsage();
-    await getOllamaModel();
   } catch (error) {
     return jsonResponse(
       res,
-      503,
-      'LOCAL_AI_UNAVAILABLE',
+      500,
+      'USAGE_UNAVAILABLE',
       error.message,
     );
   }
 
+  let answer = clampText(req.body?.localAnswer, 6000);
+  let localAiFailed = reuseLocalPlan && req.body?.localAiFailed === true;
+  let needsWebSearch = reuseLocalPlan;
+  if (!reuseLocalPlan) {
+    try {
+      await getOllamaModel();
+      const plan = await getOllamaSearchPlan({
+        category: 'settling-in guide',
+        question,
+        location: destination || 'not provided',
+        origin,
+      });
+      needsWebSearch = plan.needsWebSearch || needsCurrentResourceSearch('learning', question);
+      answer = needsWebSearch ? getGeneralSearchGuidance('settling-in guide') : plan.answer;
+    } catch (error) {
+      console.error('Ollama guide search failed:', error.message);
+      localAiFailed = true;
+      needsWebSearch = true;
+    }
+  }
+
+  if (localAiFailed && !requestWebSearch) {
+    return jsonResponse(
+      res,
+      503,
+      'LOCAL_AI_UNAVAILABLE',
+      'A helpful response is temporarily unavailable. Try again or request current web sources.',
+      {
+        answer: '',
+        sources: [],
+        localAiFailed: true,
+        needsWebSearch: true,
+        usage: usageStatus(usage.webSearches),
+      },
+    );
+  }
+
+  if (!requestWebSearch) {
+    return res.json({
+      answer,
+      sources: [],
+      localAiFailed: false,
+      needsWebSearch,
+      searchProvider: 'ollama',
+      usage: usageStatus(usage.webSearches),
+    });
+  }
+
+  const fallbackStatus = {
+    answer,
+    localAiFailed,
+    needsWebSearch: true,
+    searchProvider: localAiFailed ? 'brave-fallback' : 'ollama',
+    usage: usageStatus(usage.webSearches),
+  };
+  if (!process.env.BRAVE_SEARCH_API_KEY) {
+    return jsonResponse(
+      res,
+      503,
+      'WEB_SEARCH_NOT_CONFIGURED',
+      'Current web sources are not configured yet.',
+      fallbackStatus,
+    );
+  }
+  if (freeSearchLimit === 0) {
+    return jsonResponse(res, 403, 'WEB_SEARCH_DISABLED', 'Current web searches are disabled until a monthly limit is configured.', fallbackStatus);
+  }
+  if (usage.webSearches >= freeSearchLimit) {
+    return jsonResponse(res, 429, 'FREE_SEARCH_LIMIT_REACHED', 'The free monthly web-search limit has been reached. No search was made.', fallbackStatus);
+  }
+  const warningThreshold = Math.max(1, Math.ceil(freeSearchLimit * 0.8));
+  if (usage.webSearches + 1 >= warningThreshold && !acknowledgedWarning) {
+    return res.status(409).json({
+      error: {
+        code: 'FREE_SEARCH_WARNING',
+        message: `This lookup will use one of your last ${freeSearchLimit - usage.webSearches} free web searches this month. Continue?`,
+      },
+      ...fallbackStatus,
+      skipLocalAi: true,
+    });
+  }
+
   let sources = [];
-  if (includeWeb) {
-    if (freeSearchLimit === 0) {
-      return jsonResponse(res, 403, 'WEB_SEARCH_DISABLED', 'Web search is disabled until a free monthly search limit is configured.');
-    }
-    if (usage.webSearches >= freeSearchLimit) {
-      return jsonResponse(res, 429, 'FREE_SEARCH_LIMIT_REACHED', 'The free monthly web-search limit has been reached. No paid search was made.');
-    }
-    const warningThreshold = Math.max(1, Math.ceil(freeSearchLimit * 0.8));
-    if (usage.webSearches + 1 >= warningThreshold && !acknowledgedWarning) {
-      return res.status(409).json({
-        error: {
-          code: 'FREE_SEARCH_WARNING',
-          message: `This search will use one of your last ${freeSearchLimit - usage.webSearches} free searches this month. No paid fallback is enabled.`,
-        },
+  try {
+    const searchQuery = `${question} ${origin ? `from ${origin}` : ''} ${destination ? `in ${destination}` : ''} official government and trusted community resources`;
+    sources = await searchWeb(searchQuery.slice(0, 500));
+    await recordWebSearch(usage);
+  } catch (error) {
+    console.error('Brave guide fallback failed:', error.message);
+    const code = error.code || 'WEB_SEARCH_FAILED';
+    const status = code === 'WEB_SEARCH_NOT_CONFIGURED' ? 503
+      : code === 'WEB_SEARCH_LIMIT_REACHED' ? 429
+        : code === 'USAGE_SAVE_FAILED' ? 500 : 502;
+    return jsonResponse(res, status, code, code === 'USAGE_SAVE_FAILED'
+      ? error.message
+      : 'The web lookup did not complete. Try again or open a source directly.', {
+        ...fallbackStatus,
+        usage: usageStatus(usage.webSearches),
+      });
+  }
+
+  const searchProvider = localAiFailed ? 'brave-fallback' : 'ollama+brave';
+  if (localAiFailed) {
+    answer = 'Here are current sources you can review. Verify important details with the original sources.';
+  } else if (sources.length > 0) {
+    try {
+      answer = await createGuideAnswer(question, origin, destination, sources);
+    } catch (error) {
+      console.error('Ollama could not summarize Brave sources:', error.message);
+      const message = error.name === 'TimeoutError' || error.name === 'AbortError'
+        ? 'The summary took too long. Current sources are still available below.'
+        : 'The summary could not be prepared. Open a source to review the current information.';
+      return jsonResponse(res, 502, 'GUIDE_FAILED', message, {
+        answer,
+        sources,
+        localAiFailed: false,
+        searchProvider,
         usage: usageStatus(usage.webSearches),
       });
     }
-
-    try {
-      const searchQuery = `${question} ${origin ? `from ${origin}` : ''} ${destination ? `in ${destination}` : ''} official government and trusted community resources`;
-      sources = await searchWeb(searchQuery.slice(0, 500));
-    } catch (error) {
-      console.error('Web resource search failed:', error.message);
-      const code = error.code || 'WEB_SEARCH_FAILED';
-      const status = code === 'WEB_SEARCH_NOT_CONFIGURED' ? 503 : code === 'WEB_SEARCH_LIMIT_REACHED' ? 429 : 502;
-      return jsonResponse(res, status, code, code === 'WEB_SEARCH_NOT_CONFIGURED'
-        ? 'Add a free Brave Search API key to .env.local to enable web resources. No search or charge was made.'
-        : 'Web search did not complete. No paid fallback is enabled.');
-    }
   }
 
-  const context = sources.length
-    ? `\n\nCurrent web sources (cite only these with [number]):\n${sources.map((source) => `[${source.id}] ${source.title}\n${source.description}\n${source.url}`).join('\n\n')}`
-    : '';
-  const userPrompt = [
-    `Current or starting location: ${origin || 'not provided'}.`,
-    `Location being explored: ${destination || 'not provided'}.`,
-    `Question: ${question}`,
-    context,
-  ].join('\n');
-
-  try {
-    const response = await fetch(new URL('/api/chat', ollamaBaseUrl), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: ollamaModel,
-        stream: false,
-        options: { temperature: 0.2 },
-        messages: [
-          {
-            role: 'system',
-            content: 'You are SettleUp, a practical guide for people settling in a new place. Give concise, actionable checklists. For immigration, legal, employment, housing, or benefits questions, distinguish general information from advice and tell the user to confirm current rules with the relevant official authority. Never invent requirements, links, or citations. If web sources are provided, cite claims with their [number] and prioritize official government, consular, public-service, and established nonprofit sources. If no sources are provided, say you cannot verify current requirements and do not present guesses as current facts. Do not ask for passport numbers, account credentials, or other sensitive personal details.',
-          },
-          { role: 'user', content: userPrompt },
-        ],
-      }),
-      signal: AbortSignal.timeout(90000),
-    });
-    if (!response.ok) throw new Error(`Local AI returned ${response.status}.`);
-    const data = await response.json();
-    const answer = clampText(data.message?.content, 6000);
-    if (!answer) throw new Error('The local AI returned an empty answer.');
-
-    if (includeWeb) {
-      usage.webSearches += 1;
-      await writeUsage(usage);
-    }
-    res.json({ answer, sources, usage: usageStatus(usage.webSearches) });
-  } catch (error) {
-    console.error('Local guide request failed:', error.message);
-    jsonResponse(res, 502, 'GUIDE_FAILED', 'The local guide could not complete this answer. Your conversation was not saved.');
-  }
+  res.json({
+    answer,
+    sources,
+    localAiFailed,
+    needsWebSearch: true,
+    searchProvider,
+    usage: usageStatus(usage.webSearches),
+  });
 });
 
 app.listen(port, '127.0.0.1', () => {

@@ -8,7 +8,6 @@ import {
   BriefcaseBusiness,
   Building2,
   Check,
-  ChevronDown,
   CircleHelp,
   Compass,
   Crosshair,
@@ -19,6 +18,7 @@ import {
   Home,
   House,
   LockKeyhole,
+  LogOut,
   Map,
   MapPin,
   Menu,
@@ -38,6 +38,8 @@ import {
   X,
 } from 'lucide-react';
 import { Map as MapLibreMap, Marker, NavigationControl, setWorkerUrl } from 'maplibre-gl';
+import { updateProfile } from 'firebase/auth';
+import { capitalizeName } from './nameFormatting.js';
 import mapWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import 'maplibre-gl/dist/maplibre-gl.css';
 
@@ -45,6 +47,7 @@ setWorkerUrl(mapWorkerUrl);
 
 const ACTIVITY_STORAGE_KEY = 'settleup.saved-activity';
 const THEME_STORAGE_KEY = 'settleup.theme';
+const TOUR_STORAGE_KEY = 'settleup.tour.completed';
 const googleMapsApiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY?.trim() || '';
 let googleMapsLoadPromise;
 
@@ -76,9 +79,9 @@ function loadGoogleMaps(apiKey) {
   return googleMapsLoadPromise;
 }
 
-function readSavedActivity() {
+function readSavedActivity(storageKey) {
   try {
-    const saved = localStorage.getItem(ACTIVITY_STORAGE_KEY);
+    const saved = localStorage.getItem(storageKey);
     if (!saved) return { messages: [], error: '' };
     const parsed = JSON.parse(saved);
     if (!Array.isArray(parsed)) throw new Error('Saved activity has an invalid format.');
@@ -129,6 +132,34 @@ const navigation = [
   { id: 'community', label: 'Local essentials', icon: Compass },
   { id: 'map', label: 'Map & location', icon: Map },
   { id: 'assistant', label: 'SettleUp guide', icon: MessageCircle },
+];
+
+const TOUR_STEPS = [
+  {
+    title: 'Welcome to SettleUp',
+    description: 'Your overview brings together helpful next steps, a starter budget, and your current location.',
+    page: 'overview',
+  },
+  {
+    title: 'Explore your planning sections',
+    description: 'Use the sidebar to explore housing, work and income, learning, local essentials, and the map.',
+    page: 'housing',
+  },
+  {
+    title: 'Get to know the area',
+    description: 'Map & location helps you explore a destination and find useful places nearby.',
+    page: 'map',
+  },
+  {
+    title: 'Ask SettleUp for help',
+    description: 'Start with general guidance, then request current web sources whenever you want more detail.',
+    page: 'assistant',
+  },
+  {
+    title: 'Make SettleUp yours',
+    description: 'Preferences lets you save your profile name, choose Light, Dark, or System appearance, and replay this tour.',
+    page: 'preferences',
+  },
 ];
 
 const steps = [
@@ -214,7 +245,11 @@ const pageDetails = {
   },
 };
 
-function App() {
+function App({ user, onSignOut }) {
+  const activityStorageKey = `${ACTIVITY_STORAGE_KEY}.${user.uid}`;
+  const tourStorageKey = `${TOUR_STORAGE_KEY}.${user.uid}`;
+  const initialDisplayName = user.displayName?.trim() || '';
+  const initialNameDraft = capitalizeName(initialDisplayName);
   const [activePage, setActivePage] = useState('overview');
   const [location, setLocation] = useState({
     label: 'Omaha, NE, United States',
@@ -239,13 +274,20 @@ function App() {
   const [showBudget, setShowBudget] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [assistantOpen, setAssistantOpen] = useState(false);
+  const [showPremiumPrompt, setShowPremiumPrompt] = useState(false);
   const [question, setQuestion] = useState('');
-  const [activityLoad] = useState(readSavedActivity);
+  const [activityLoad] = useState(() => readSavedActivity(activityStorageKey));
   const [messages, setMessages] = useState(activityLoad.messages);
   const [privacyNotice, setPrivacyNotice] = useState(activityLoad.error);
   const [search, setSearch] = useState('');
-  const [displayName, setDisplayName] = useState('Alex Morgan');
-  const [nameDraft, setNameDraft] = useState('Alex Morgan');
+  const [displayName, setDisplayName] = useState(initialDisplayName);
+  const [nameDraft, setNameDraft] = useState(initialNameDraft);
+  const [profileSaveMessage, setProfileSaveMessage] = useState('');
+  const [profileSaveError, setProfileSaveError] = useState(false);
+  const [isSavingProfile, setIsSavingProfile] = useState(false);
+  const [isTourOpen, setIsTourOpen] = useState(false);
+  const [tourStepIndex, setTourStepIndex] = useState(0);
+  const [tourStorageError, setTourStorageError] = useState('');
   const [origin, setOrigin] = useState('');
   const [startingPlace, setStartingPlace] = useState({
     label: '',
@@ -262,7 +304,6 @@ function App() {
   });
   const [moveStatus, setMoveStatus] = useState('');
   const [starterPlanReady, setStarterPlanReady] = useState(false);
-  const [includeWebSearch, setIncludeWebSearch] = useState(false);
   const [isSending, setIsSending] = useState(false);
   const [pendingGuide, setPendingGuide] = useState(null);
   const [usage, setUsage] = useState({
@@ -320,6 +361,16 @@ function App() {
   }, [themeChoice, themeReady]);
 
   useEffect(() => {
+    let completed = false;
+    try {
+      completed = localStorage.getItem(tourStorageKey) === 'true';
+    } catch {
+      setTourStorageError('This browser could not save tour progress. The tour may appear again next time.');
+    }
+    if (!completed) setIsTourOpen(true);
+  }, [tourStorageKey]);
+
+  useEffect(() => {
     document.documentElement.style.colorScheme = effectiveTheme;
   }, [effectiveTheme]);
 
@@ -366,6 +417,34 @@ function App() {
     setActivePage(page);
     setMobileNavOpen(false);
     setSearch('');
+  }
+
+  function startTour() {
+    setTourStepIndex(0);
+    setIsTourOpen(true);
+    navigate(TOUR_STEPS[0].page);
+  }
+
+  function finishTour() {
+    try {
+      localStorage.setItem(tourStorageKey, 'true');
+      setTourStorageError('');
+    } catch {
+      setTourStorageError('This browser could not save tour progress. The tour may appear again next time.');
+    }
+    setIsTourOpen(false);
+    setTourStepIndex(0);
+  }
+
+  function changeTourStep(direction) {
+    const nextIndex = tourStepIndex + direction;
+    if (nextIndex < 0) return;
+    if (nextIndex >= TOUR_STEPS.length) {
+      finishTour();
+      return;
+    }
+    setTourStepIndex(nextIndex);
+    navigate(TOUR_STEPS[nextIndex].page);
   }
 
   function selectLocation(place, source = 'search') {
@@ -480,7 +559,11 @@ function App() {
     setLocationMessage('Live location stopped. Your coordinates were cleared from this session.');
   }
 
-  async function askGuide(id, text, acknowledgedWarning = false) {
+  async function askGuide(id, text, {
+    requestWebSearch = false,
+    acknowledgedWarning = false,
+    cachedPlan = null,
+  } = {}) {
     setIsSending(true);
     try {
       const response = await fetch('/api/guide', {
@@ -490,26 +573,86 @@ function App() {
           question: text,
           origin,
           destination: destination || location.label,
-          includeWeb: includeWebSearch,
+          requestWebSearch,
           acknowledgedWarning,
+          skipLocalAi: requestWebSearch && Boolean(cachedPlan),
+          localAnswer: cachedPlan?.answer || '',
+          localAiFailed: cachedPlan?.localAiFailed === true,
         }),
       });
       const data = await response.json();
+      if (data.usage) setUsage(data.usage);
       if (response.status === 409 && data.error?.code === 'FREE_SEARCH_WARNING') {
-        setUsage(data.usage);
-        setPendingGuide({ id, question: text });
+        const plan = { answer: data.answer || '', localAiFailed: data.localAiFailed === true };
+        setPendingGuide({ id, question: text, plan });
         setMessages((current) => current.map((message) =>
-          message.id === id ? { ...message, pending: false, warning: data.error.message } : message,
+          message.id === id
+            ? {
+              ...message,
+              pending: false,
+              answer: data.answer || '',
+              needsWebSearch: true,
+              warning: data.error.message,
+              webSearchRequested: false,
+            }
+            : message,
         ));
         return;
       }
-      if (!response.ok) throw new Error(data.error?.message || 'The guide could not answer right now.');
+      if (response.status === 429 && data.error?.code === 'FREE_SEARCH_LIMIT_REACHED') {
+        setShowPremiumPrompt(true);
+        setMessages((current) => current.map((message) =>
+          message.id === id
+            ? {
+              ...message,
+              pending: false,
+              answer: data.answer || message.answer || '',
+              sources: data.sources || [],
+              needsWebSearch: true,
+              localAiFailed: data.localAiFailed === true,
+              webSearchRequested: true,
+              error: '',
+            }
+            : message,
+        ));
+        return;
+      }
+      if (!response.ok) {
+        if (data.answer || data.sources?.length || data.needsWebSearch) {
+          setMessages((current) => current.map((message) =>
+            message.id === id
+              ? {
+                ...message,
+                pending: false,
+                answer: data.answer || '',
+                sources: data.sources || [],
+                searchProvider: data.searchProvider || '',
+                needsWebSearch: data.needsWebSearch === true,
+                localAiFailed: data.localAiFailed === true,
+                webSearchRequested: requestWebSearch,
+                error: data.error?.message || 'The guide could not complete its answer.',
+              }
+              : message,
+          ));
+          return;
+        }
+        throw new Error(data.error?.message || 'The guide could not answer right now.');
+      }
       setMessages((current) => current.map((message) =>
         message.id === id
-          ? { ...message, pending: false, answer: data.answer, sources: data.sources || [], error: '' }
+          ? {
+            ...message,
+            pending: false,
+            answer: data.answer,
+            sources: data.sources || [],
+            searchProvider: data.searchProvider || '',
+            needsWebSearch: data.needsWebSearch === true,
+            localAiFailed: data.localAiFailed === true,
+            webSearchRequested: requestWebSearch,
+            error: '',
+          }
           : message,
       ));
-      if (data.usage) setUsage(data.usage);
     } catch (error) {
       setMessages((current) => current.map((message) =>
         message.id === id ? { ...message, pending: false, error: error.message } : message,
@@ -524,9 +667,19 @@ function App() {
     const text = question.trim();
     if (!text || isSending) return;
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    setMessages((current) => [...current, { id, question: text, answer: '', sources: [], pending: true, error: '' }]);
+    setMessages((current) => [...current, { id, question: text, answer: '', sources: [], pending: true, error: '', webSearchRequested: false }]);
     setQuestion('');
     await askGuide(id, text);
+  }
+
+  async function findMoreGuideSources(id, text, cachedPlan) {
+    if (isSending) return;
+    setMessages((current) => current.map((message) =>
+      message.id === id
+        ? { ...message, pending: true, error: '', warning: '', webSearchRequested: true }
+        : message,
+    ));
+    await askGuide(id, text, { requestWebSearch: true, cachedPlan });
   }
 
   async function confirmWebSearch() {
@@ -536,14 +689,18 @@ function App() {
     setMessages((current) => current.map((message) =>
       message.id === pending.id ? { ...message, pending: true, warning: '' } : message,
     ));
-    await askGuide(pending.id, pending.question, true);
+    await askGuide(pending.id, pending.question, {
+      requestWebSearch: true,
+      acknowledgedWarning: true,
+      cachedPlan: pending.plan,
+    });
   }
 
   function cancelWebSearch() {
     if (pendingGuide) {
       setMessages((current) => current.map((message) =>
         message.id === pendingGuide.id
-          ? { ...message, warning: '', error: 'Search cancelled. No web query was sent.' }
+          ? { ...message, warning: '', error: '', pending: false, webSearchRequested: false }
           : message,
       ));
     }
@@ -554,10 +711,10 @@ function App() {
     try {
       if (saveActivity) {
         const completedMessages = messages.filter((message) => !message.pending);
-        localStorage.setItem(ACTIVITY_STORAGE_KEY, JSON.stringify(completedMessages));
+        localStorage.setItem(activityStorageKey, JSON.stringify(completedMessages));
         setPrivacyNotice('This session was saved on this device. You can delete it in Preferences.');
       } else {
-        localStorage.removeItem(ACTIVITY_STORAGE_KEY);
+        localStorage.removeItem(activityStorageKey);
         setMessages([]);
         setPrivacyNotice('This session was deleted and will not be kept after closing the app.');
       }
@@ -570,7 +727,7 @@ function App() {
 
   function clearSavedActivity() {
     try {
-      localStorage.removeItem(ACTIVITY_STORAGE_KEY);
+      localStorage.removeItem(activityStorageKey);
       setMessages([]);
       setPrivacyNotice('Saved activity was deleted from this device.');
     } catch {
@@ -578,9 +735,31 @@ function App() {
     }
   }
 
+  async function saveProfileName() {
+    const nextName = capitalizeName(nameDraft);
+    if (!nextName || nextName === displayName) return;
+
+    setIsSavingProfile(true);
+    setProfileSaveMessage('');
+    setProfileSaveError(false);
+    try {
+      await updateProfile(user, { displayName: nextName });
+      setDisplayName(nextName);
+      setNameDraft(nextName);
+      setProfileSaveMessage('Your name has been saved to your account.');
+    } catch {
+      setProfileSaveError(true);
+      setProfileSaveMessage('We could not save your name. Check your connection and try again.');
+    } finally {
+      setIsSavingProfile(false);
+    }
+  }
+
   const isOverview = activePage === 'overview';
   const page = pageDetails[activePage];
-  const firstName = displayName.trim().split(/\s+/)[0] || 'there';
+  const formattedDisplayName = capitalizeName(displayName);
+  const hasUnsavedProfileName = capitalizeName(nameDraft) !== displayName;
+  const firstName = formattedDisplayName.split(/\s+/)[0] || 'there';
   const relevantResources = moveStatus === 'planning'
     ? planningResources
     : moveStatus === 'moved'
@@ -590,6 +769,14 @@ function App() {
   const filteredResources = relevantResources.filter((resource) =>
     `${resource.title} ${resource.detail} ${resource.category}`.toLowerCase().includes(search.toLowerCase()),
   );
+
+  async function handleSignOut() {
+    try {
+      await onSignOut();
+    } catch (error) {
+      setPrivacyNotice(error.message || 'Could not sign out. Please try again.');
+    }
+  }
 
   return (
     <div className="app-shell" data-theme={effectiveTheme}>
@@ -603,7 +790,7 @@ function App() {
         <div className="nav-label">YOUR SPACE</div>
         <nav className="side-nav" aria-label="Main navigation">
           {navigation.map(({ id, label, icon: Icon }) => (
-            <button key={id} className={`nav-item ${activePage === id ? 'active' : ''}`} onClick={() => navigate(id)}>
+            <button key={id} className={`nav-item ${activePage === id ? 'active' : ''}`} aria-current={activePage === id ? 'page' : undefined} onClick={() => navigate(id)}>
               <Icon size={18} strokeWidth={1.9} /><span>{label}</span>
               {id === 'overview' && <span className="nav-dot" />}
             </button>
@@ -616,11 +803,12 @@ function App() {
             <span>Find a good place to start.</span>
             <button onClick={() => navigate('community')}>Explore support <ArrowRight size={14} /></button>
           </div>
-          <button className={`nav-item settings-link ${activePage === 'preferences' ? 'active' : ''}`} onClick={() => navigate('preferences')}><Settings size={18} /><span>Preferences</span></button>
+          <button className={`nav-item settings-link ${activePage === 'preferences' ? 'active' : ''}`} aria-current={activePage === 'preferences' ? 'page' : undefined} onClick={() => navigate('preferences')}><Settings size={18} /><span>Preferences</span></button>
+          <a className="public-about-link" href="#/about"><BookOpen size={16} /> About SettleUp</a>
           <div className="profile-row">
             <div className="avatar">{displayName.trim().charAt(0).toUpperCase() || 'A'}</div>
-            <div className="profile-text"><strong>{displayName}</strong><span>Getting settled</span></div>
-            <button className="icon-button profile-menu" aria-label="Profile options"><ChevronDown size={16} /></button>
+            <div className="profile-text"><strong>{formattedDisplayName || 'Add your name'}</strong><span>{user.email}</span></div>
+            <button className="icon-button profile-menu" aria-label="Sign out" title="Sign out" onClick={handleSignOut}><LogOut size={16} /></button>
           </div>
         </div>
       </aside>
@@ -864,6 +1052,7 @@ function App() {
               setHousingNeeds={setHousingNeeds}
               usage={usage}
               setUsage={setUsage}
+              onFreeSearchLimit={() => setShowPremiumPrompt(true)}
             />
           ) : activePage === 'work' ? (
             <WorkPage
@@ -874,25 +1063,30 @@ function App() {
               setCurrentRole={setCurrentRole}
               usage={usage}
               setUsage={setUsage}
+              onFreeSearchLimit={() => setShowPremiumPrompt(true)}
             />
           ) : activePage === 'learning' ? (
-            <LearningPage location={location} moveStatus={moveStatus} usage={usage} setUsage={setUsage} />
+            <LearningPage location={location} moveStatus={moveStatus} usage={usage} setUsage={setUsage} onFreeSearchLimit={() => setShowPremiumPrompt(true)} />
           ) : activePage === 'community' ? (
-            <LocalEssentialsPage location={location} moveStatus={moveStatus} usage={usage} setUsage={setUsage} />
+            <LocalEssentialsPage location={location} moveStatus={moveStatus} usage={usage} setUsage={setUsage} onFreeSearchLimit={() => setShowPremiumPrompt(true)} />
           ) : activePage === 'assistant' ? (
-            <AssistantPage onOpenChat={() => setAssistantOpen(true)} firstName={firstName} localModel={usage.localModel} />
+            <AssistantPage onOpenChat={() => setAssistantOpen(true)} firstName={firstName} />
           ) : activePage === 'preferences' ? (
             <PreferencesPage
-              displayName={displayName}
               nameDraft={nameDraft}
-              setNameDraft={setNameDraft}
-              onSave={() => {
-                const nextName = nameDraft.trim();
-                if (nextName) {
-                  setDisplayName(nextName);
-                  setNameDraft(nextName);
-                }
+              hasUnsavedProfileName={hasUnsavedProfileName}
+              setNameDraft={(value) => {
+                setNameDraft(value);
+                setProfileSaveMessage('');
               }}
+              onSave={saveProfileName}
+              isSavingProfile={isSavingProfile}
+              profileSaveMessage={profileSaveMessage}
+              profileSaveError={profileSaveError}
+              themeChoice={themeChoice}
+              onThemeChange={setThemeChoice}
+              onReplayTour={startTour}
+              tourStorageError={tourStorageError}
             />
           ) : (
             <SectionPage page={page} onBudget={() => setShowBudget(true)} search={search} setSearch={setSearch} />
@@ -912,13 +1106,24 @@ function App() {
           setQuestion={setQuestion}
           firstName={firstName}
           isSending={isSending}
-          includeWebSearch={includeWebSearch}
-          setIncludeWebSearch={setIncludeWebSearch}
           usage={usage}
           onSend={sendQuestion}
+          onFindMoreSources={findMoreGuideSources}
           onConfirmWebSearch={confirmWebSearch}
           onCancelWebSearch={cancelWebSearch}
           onClose={() => setAssistantOpen(false)}
+        />
+      )}
+      {showPremiumPrompt && <PremiumPrompt usage={usage} onClose={() => setShowPremiumPrompt(false)} />}
+      {isTourOpen && (
+        <AppTour
+          step={TOUR_STEPS[tourStepIndex]}
+          stepIndex={tourStepIndex}
+          totalSteps={TOUR_STEPS.length}
+          storageError={tourStorageError}
+          onBack={() => changeTourStep(-1)}
+          onNext={() => changeTourStep(1)}
+          onSkip={finishTour}
         />
       )}
     </div>
@@ -1409,36 +1614,54 @@ function GoogleMapView({ location, currentPosition, apiKey, onMapClick }) {
   );
 }
 
-function ResourceSearch({ category, topic, location, usage, setUsage, buttonLabel, resultsHeading }) {
+function ResourceSearch({ category, topic, location, usage, setUsage, buttonLabel, resultsHeading, onFreeSearchLimit }) {
   const [results, setResults] = useState([]);
+  const [answer, setAnswer] = useState('');
+  const [searchProvider, setSearchProvider] = useState('');
   const [fallbackUsed, setFallbackUsed] = useState(false);
   const [searching, setSearching] = useState(false);
+  const [searchingWeb, setSearchingWeb] = useState(false);
   const [error, setError] = useState('');
   const [usageWarning, setUsageWarning] = useState('');
-  const [pendingTopic, setPendingTopic] = useState('');
+  const [pendingSearch, setPendingSearch] = useState(null);
+  const [showMorePrompt, setShowMorePrompt] = useState(false);
+  const [webSearchRequested, setWebSearchRequested] = useState(false);
   const requestControllerRef = useRef(null);
 
   useEffect(() => {
     requestControllerRef.current?.abort();
     setResults([]);
+    setAnswer('');
+    setSearchProvider('');
     setFallbackUsed(false);
     setError('');
     setSearching(false);
+    setSearchingWeb(false);
     setUsageWarning('');
-    setPendingTopic('');
+    setPendingSearch(null);
+    setShowMorePrompt(false);
+    setWebSearchRequested(false);
     return () => requestControllerRef.current?.abort();
   }, [category, topic, location.label]);
 
-  async function searchResources(searchTopic, acknowledgedWarning = false) {
+  async function searchResources(searchTopic, requestWebSearch = false, acknowledgedWarning = false, cachedPlan = null) {
     if (!searchTopic.trim() || searching) return;
 
     const controller = new AbortController();
     requestControllerRef.current = controller;
     setSearching(true);
+    setSearchingWeb(requestWebSearch);
     setError('');
     setUsageWarning('');
-    setResults([]);
-    setFallbackUsed(false);
+    if (!requestWebSearch) {
+      setPendingSearch(null);
+      setAnswer('');
+      setSearchProvider('');
+      setResults([]);
+      setFallbackUsed(false);
+      setShowMorePrompt(false);
+      setWebSearchRequested(false);
+    }
     try {
       const response = await fetch('/api/resources/search', {
         method: 'POST',
@@ -1448,31 +1671,63 @@ function ResourceSearch({ category, topic, location, usage, setUsage, buttonLabe
           category,
           topic: searchTopic,
           location: location.label,
+          requestWebSearch,
           acknowledgedWarning,
+          skipLocalAi: requestWebSearch && Boolean(cachedPlan),
+          localAnswer: cachedPlan?.answer || '',
+          localAiFailed: cachedPlan?.localAiFailed === true,
         }),
       });
       const data = await response.json();
       if (response.status === 409 && data.error?.code === 'FREE_SEARCH_WARNING') {
         if (data.usage) setUsage(data.usage);
-        setPendingTopic(searchTopic);
+        setAnswer(data.answer || '');
+        setSearchProvider(data.searchProvider || 'ollama');
+        setPendingSearch({
+          topic: searchTopic,
+          answer: data.answer || '',
+          localAiFailed: data.localAiFailed === true,
+        });
+        setShowMorePrompt(false);
         setUsageWarning(data.error.message);
         return;
       }
-      if (!response.ok) throw new Error(data.error?.message || 'In-app search could not be completed.');
+      if (data.usage) setUsage(data.usage);
+      setAnswer(data.answer || '');
+      setSearchProvider(data.searchProvider || '');
+      setResults(Array.isArray(data.sources) ? data.sources : []);
+      setFallbackUsed(data.fallbackUsed === true);
+      setWebSearchRequested(requestWebSearch);
+      setShowMorePrompt(!requestWebSearch && (Boolean(data.answer) || data.needsWebSearch === true));
+      setPendingSearch({
+        topic: searchTopic,
+        answer: data.answer || '',
+        localAiFailed: data.localAiFailed === true,
+      });
+      if (response.status === 429 && data.error?.code === 'FREE_SEARCH_LIMIT_REACHED') {
+        setShowMorePrompt(false);
+        setError('No web search was made. You can continue with the general guidance.');
+        onFreeSearchLimit();
+        return;
+      }
+      if (!response.ok) {
+        setError(data.error?.message || 'In-app search could not be completed.');
+        return;
+      }
 
       const sources = Array.isArray(data.sources) ? data.sources : [];
-      setResults(sources);
-      setFallbackUsed(data.fallbackUsed === true);
-      if (sources.length === 0) {
+      if (sources.length === 0 && data.searchProvider !== 'ollama') {
         setError(data.fallbackUsed
           ? `No direct matches were found. We also checked ${data.fallbackLabel || 'government sources'} but found no matching pages. Try a broader search.`
           : 'No matching sources were found. Try a broader search.');
       }
-      if (data.usage) setUsage(data.usage);
     } catch (requestError) {
       if (requestError.name !== 'AbortError') setError(requestError.message);
     } finally {
-      if (!controller.signal.aborted) setSearching(false);
+      if (!controller.signal.aborted) {
+        setSearching(false);
+        setSearchingWeb(false);
+      }
     }
   }
 
@@ -1490,31 +1745,46 @@ function ResourceSearch({ category, topic, location, usage, setUsage, buttonLabe
         onClick={() => searchResources(topic)}
         disabled={!topic.trim() || searching}
       >
-        {searching ? 'Searching…' : buttonLabel} <ArrowRight size={14} />
+        {searching ? searchingWeb ? 'Searching current sources…' : 'Preparing guidance…' : buttonLabel} <ArrowRight size={14} />
       </button>
       <p className="resource-search-note">
-        Results appear here. Sources include their domain and are not independently verified. {privacyNote}
+        Start with general guidance. A web lookup is sent only if you request current sources. {privacyNote}
         {' '}{usage?.searchConfigured
-          ? `${usage.remaining} of ${usage.limit} free searches remain this month.`
-          : 'In-app search needs a Brave Search API key in .env.local.'}
+          ? `${usage.remaining} of ${usage.limit} free web searches remain this month.`
+          : 'Current web sources are not configured yet.'}
       </p>
 
       {usageWarning && (
         <div className="knowledge-search-warning" role="alert">
           <p>{usageWarning}</p>
           <div>
-            <button type="button" className="primary-button" disabled={searching} onClick={() => searchResources(pendingTopic, true)}>Continue with free search</button>
-            <button type="button" className="secondary-button" onClick={() => { setUsageWarning(''); setPendingTopic(''); }}>Cancel</button>
+            <button type="button" className="primary-button" disabled={searching} onClick={() => pendingSearch && searchResources(pendingSearch.topic, true, true, pendingSearch)}>Continue with free search</button>
+            <button type="button" className="secondary-button" onClick={() => { setUsageWarning(''); setShowMorePrompt(true); }}>Cancel</button>
           </div>
         </div>
       )}
-      {searching && <p className="knowledge-search-status" role="status">Searching web sources for {location.label}…</p>}
+      {searching && <p className="knowledge-search-status" role="status">{searchingWeb ? 'Looking for current web sources…' : 'Preparing a helpful starting point…'}</p>}
       {error && <p className="knowledge-search-error" role="alert">{error}</p>}
+      {answer && (
+        <section className="ollama-search-answer" aria-live="polite">
+          <span className="section-kicker">A HELPFUL STARTING POINT</span>
+          <p>{answer}</p>
+          <small>General guidance; confirm details that may change with the original source.</small>
+        </section>
+      )}
+      {showMorePrompt && !webSearchRequested && (
+        <div className="knowledge-search-followup">
+          <p>Would you like more specific, up-to-date information?</p>
+          <button type="button" className="primary-button" disabled={searching} onClick={() => pendingSearch && searchResources(pendingSearch.topic, true, false, pendingSearch)}>
+            Find current sources <ArrowRight size={14} />
+          </button>
+        </div>
+      )}
       {results.length > 0 && (
         <section className="knowledge-results resource-search-results" aria-live="polite">
           <div className="section-toolbar">
             <div>
-              <span className="section-kicker">{fallbackUsed ? 'GOVERNMENT INFORMATION' : 'IN-APP SEARCH RESULTS'}</span>
+              <span className="section-kicker">{fallbackUsed ? 'GOVERNMENT INFORMATION' : 'CURRENT WEB SOURCES'}</span>
               <h2>{resultsHeading}</h2>
             </div>
             <span className="knowledge-result-count">{results.length} sources</span>
@@ -1558,6 +1828,7 @@ function HousingPage({
   setHousingNeeds,
   usage,
   setUsage,
+  onFreeSearchLimit,
 }) {
   const needs = [
     { id: 'pets', label: 'Pet-friendly', searchTerm: 'pet friendly' },
@@ -1680,6 +1951,7 @@ function HousingPage({
               location={location}
               usage={usage}
               setUsage={setUsage}
+              onFreeSearchLimit={onFreeSearchLimit}
               buttonLabel="Search listings and housing information"
               resultsHeading={`Housing sources for ${location.label}`}
             />
@@ -1690,7 +1962,7 @@ function HousingPage({
   );
 }
 
-function WorkPage({ location, workStatus, setWorkStatus, currentRole, setCurrentRole, usage, setUsage }) {
+function WorkPage({ location, workStatus, setWorkStatus, currentRole, setCurrentRole, usage, setUsage, onFreeSearchLimit }) {
   const role = currentRole.trim();
 
   return (
@@ -1728,6 +2000,7 @@ function WorkPage({ location, workStatus, setWorkStatus, currentRole, setCurrent
                 location={location}
                 usage={usage}
                 setUsage={setUsage}
+                onFreeSearchLimit={onFreeSearchLimit}
                 buttonLabel="Search similar jobs in SettleUp"
                 resultsHeading={`Job sources for ${role} in ${location.label}`}
               />
@@ -1752,6 +2025,7 @@ function WorkPage({ location, workStatus, setWorkStatus, currentRole, setCurrent
               location={location}
               usage={usage}
               setUsage={setUsage}
+              onFreeSearchLimit={onFreeSearchLimit}
               buttonLabel="Search local employment support in SettleUp"
               resultsHeading={`Employment support in ${location.label}`}
             />
@@ -1764,16 +2038,21 @@ function WorkPage({ location, workStatus, setWorkStatus, currentRole, setCurrent
   );
 }
 
-function LearningPage({ location, moveStatus, usage, setUsage }) {
+function LearningPage({ location, moveStatus, usage, setUsage, onFreeSearchLimit }) {
   const [topicFilter, setTopicFilter] = useState('');
   const [topicQuery, setTopicQuery] = useState('');
   const [results, setResults] = useState([]);
+  const [searchAnswer, setSearchAnswer] = useState('');
+  const [searchProvider, setSearchProvider] = useState('');
   const [resultsTopic, setResultsTopic] = useState('');
   const [resultsFallback, setResultsFallback] = useState(false);
   const [searching, setSearching] = useState(false);
+  const [searchingWeb, setSearchingWeb] = useState(false);
   const [searchError, setSearchError] = useState('');
   const [usageWarning, setUsageWarning] = useState('');
-  const [pendingTopic, setPendingTopic] = useState('');
+  const [pendingSearch, setPendingSearch] = useState(null);
+  const [showMorePrompt, setShowMorePrompt] = useState(false);
+  const [webSearchRequested, setWebSearchRequested] = useState(false);
   const statusDescription = moveStatus === 'planning'
     ? 'Preview the essentials and save ideas to check before you arrive.'
     : moveStatus === 'moved'
@@ -1820,17 +2099,24 @@ function LearningPage({ location, moveStatus, usage, setUsage }) {
     `${item.title} ${item.detail} ${item.label}`.toLowerCase().includes(topicFilter.trim().toLowerCase()),
   );
 
-  async function searchKnowledge(topic, acknowledgedWarning = false) {
+  async function searchKnowledge(topic, requestWebSearch = false, acknowledgedWarning = false, cachedPlan = null) {
     const searchTerm = topic.trim();
     if (!searchTerm || searching) return;
 
     setSearching(true);
+    setSearchingWeb(requestWebSearch);
     setSearchError('');
     setUsageWarning('');
-    setPendingTopic('');
-    setResults([]);
-    setResultsTopic('');
-    setResultsFallback(false);
+    if (!requestWebSearch) {
+      setPendingSearch(null);
+      setResults([]);
+      setSearchAnswer('');
+      setSearchProvider('');
+      setResultsTopic('');
+      setResultsFallback(false);
+      setShowMorePrompt(false);
+      setWebSearchRequested(false);
+    }
     try {
       const response = await fetch('/api/resources/search', {
         method: 'POST',
@@ -1839,32 +2125,58 @@ function LearningPage({ location, moveStatus, usage, setUsage }) {
           category: 'learning',
           topic: searchTerm,
           location: location.label,
+          requestWebSearch,
           acknowledgedWarning,
+          skipLocalAi: requestWebSearch && Boolean(cachedPlan),
+          localAnswer: cachedPlan?.answer || '',
+          localAiFailed: cachedPlan?.localAiFailed === true,
         }),
       });
       const data = await response.json();
       if (response.status === 409 && data.error?.code === 'FREE_SEARCH_WARNING') {
         if (data.usage) setUsage(data.usage);
-        setPendingTopic(searchTerm);
+        setSearchAnswer(data.answer || '');
+        setSearchProvider(data.searchProvider || 'ollama');
+        setPendingSearch({
+          topic: searchTerm,
+          answer: data.answer || '',
+          localAiFailed: data.localAiFailed === true,
+        });
+        setShowMorePrompt(false);
         setUsageWarning(data.error.message);
         return;
       }
-      if (!response.ok) throw new Error(data.error?.message || 'Knowledge search could not be completed.');
-
-      setResultsTopic(data.topic);
-      setResults(data.sources || []);
+      if (data.usage) setUsage(data.usage);
+      setSearchAnswer(data.answer || '');
+      setSearchProvider(data.searchProvider || '');
+      setResults(Array.isArray(data.sources) ? data.sources : []);
       setResultsFallback(data.fallbackUsed === true);
-      if (!data.sources?.length) {
+      setResultsTopic(data.topic || searchTerm);
+      setWebSearchRequested(requestWebSearch);
+      setShowMorePrompt(!requestWebSearch && (Boolean(data.answer) || data.needsWebSearch === true));
+      setPendingSearch({
+        topic: searchTerm,
+        answer: data.answer || '',
+        localAiFailed: data.localAiFailed === true,
+      });
+      if (response.status === 429 && data.error?.code === 'FREE_SEARCH_LIMIT_REACHED') {
+        setShowMorePrompt(false);
+        setSearchError('No web search was made. You can continue with the general guidance.');
+        onFreeSearchLimit();
+        return;
+      }
+      if (!response.ok) {
+        setSearchError(data.error?.message || 'Knowledge search could not be completed.');
+        return;
+      }
+
+      if (!data.sources?.length && data.searchProvider !== 'ollama') {
         setSearchError(data.fallbackUsed
           ? `No direct matches were found. We also checked ${data.fallbackLabel || 'government sources'} but found no matching pages. Try a broader topic.`
           : 'No matching sources were found. Try a broader topic.');
       }
-      if (data.usage) setUsage(data.usage);
     } catch (error) {
       setSearchError(error.message);
-      setResults([]);
-      setResultsTopic('');
-      setResultsFallback(false);
     } finally {
       setSearching(false);
     }
@@ -1877,7 +2189,7 @@ function LearningPage({ location, moveStatus, usage, setUsage }) {
 
   function cancelUsageWarning() {
     setUsageWarning('');
-    setPendingTopic('');
+    setShowMorePrompt(true);
   }
 
   return (
@@ -1917,14 +2229,20 @@ function LearningPage({ location, moveStatus, usage, setUsage }) {
           <label className="search-field"><Search size={16} /><input maxLength={180} value={topicQuery} onChange={(event) => {
             setTopicQuery(event.target.value);
             setResults([]);
+            setSearchAnswer('');
+            setSearchProvider('');
             setResultsTopic('');
             setResultsFallback(false);
             setSearchError('');
+            setUsageWarning('');
+            setPendingSearch(null);
+            setShowMorePrompt(false);
+            setWebSearchRequested(false);
           }} placeholder="For example, recycling or getting a driver licence" aria-label="Search a destination topic" /></label>
-          <button type="submit" className="primary-button" disabled={!topicQuery.trim() || searching}>{searching ? 'Searching…' : 'Search this place'} <ArrowRight size={14} /></button>
+          <button type="submit" className="primary-button" disabled={!topicQuery.trim() || searching}>{searching ? searchingWeb ? 'Searching current sources…' : 'Preparing guidance…' : 'Search this place'} <ArrowRight size={14} /></button>
         </form>
         <p className="knowledge-privacy-note">
-          Searches send the topic and selected location to Brave Search when you ask for results. Results appear here with their source domains; if no direct matches are found, SettleUp tries relevant government-domain resources. Results may be incomplete or outdated, so verify important information at the original source. Provider quotas or billing may apply to your API key; SettleUp has no paid fallback. {usage.searchConfigured ? `${usage.remaining} of ${usage.limit} searches remain this month.` : 'In-app search needs a Brave Search API key in .env.local.'}
+          Start with general guidance. A web lookup is sent only if you request current sources. Web queries share the topic and selected location; results may be incomplete or outdated. {usage.searchConfigured ? `${usage.remaining} of ${usage.limit} free web searches remain this month.` : 'Current web sources are not configured yet.'}
         </p>
       </section>
 
@@ -1932,17 +2250,32 @@ function LearningPage({ location, moveStatus, usage, setUsage }) {
         <div className="knowledge-search-warning" role="alert">
           <p>{usageWarning}</p>
           <div>
-            <button type="button" className="primary-button" disabled={searching} onClick={() => searchKnowledge(pendingTopic, true)}>Continue with free search</button>
+            <button type="button" className="primary-button" disabled={searching} onClick={() => pendingSearch && searchKnowledge(pendingSearch.topic, true, true, pendingSearch)}>Continue with free search</button>
             <button type="button" className="secondary-button" onClick={cancelUsageWarning}>Cancel</button>
           </div>
         </div>
       )}
-      {searching && <p className="knowledge-search-status" role="status">Searching web sources for {location.label}…</p>}
+      {searching && <p className="knowledge-search-status" role="status">{searchingWeb ? 'Looking for current web sources…' : 'Preparing a helpful starting point…'}</p>}
       {searchError && <p className="knowledge-search-error" role="alert">{searchError}</p>}
+      {searchAnswer && (
+        <section className="ollama-search-answer" aria-live="polite">
+          <span className="section-kicker">A HELPFUL STARTING POINT</span>
+          <p>{searchAnswer}</p>
+          <small>General guidance; confirm details that may change with the original source.</small>
+        </section>
+      )}
+      {showMorePrompt && !webSearchRequested && (
+        <div className="knowledge-search-followup">
+          <p>Would you like more specific, up-to-date information?</p>
+          <button type="button" className="primary-button" disabled={searching} onClick={() => pendingSearch && searchKnowledge(pendingSearch.topic, true, false, pendingSearch)}>
+            Find current sources <ArrowRight size={14} />
+          </button>
+        </div>
+      )}
       {results.length > 0 && (
         <section className="knowledge-results" aria-live="polite">
           <div className="section-toolbar">
-            <div><span className="section-kicker">{resultsFallback ? 'GOVERNMENT INFORMATION' : 'IN-APP SEARCH RESULTS'}</span><h2>{resultsFallback ? 'Government sources related to your topic' : `${resultsTopic} in ${location.label}`}</h2></div>
+            <div><span className="section-kicker">{resultsFallback ? 'GOVERNMENT INFORMATION' : 'CURRENT WEB SOURCES'}</span><h2>{resultsFallback ? 'Government sources related to your topic' : `${resultsTopic} in ${location.label}`}</h2></div>
             <span className="knowledge-result-count">{results.length} sources</span>
           </div>
           {resultsFallback && <p className="resource-search-fallback">No direct matches found. Showing government-domain information related to your topic.</p>}
@@ -1963,7 +2296,7 @@ function LearningPage({ location, moveStatus, usage, setUsage }) {
   );
 }
 
-function LocalEssentialsPage({ location, moveStatus, usage, setUsage }) {
+function LocalEssentialsPage({ location, moveStatus, usage, setUsage, onFreeSearchLimit }) {
   const [topic, setTopic] = useState('');
   const statusDescription = moveStatus === 'planning'
     ? `Explore services to look for before your move to ${location.label}.`
@@ -2022,6 +2355,7 @@ function LocalEssentialsPage({ location, moveStatus, usage, setUsage }) {
           location={location}
           usage={usage}
           setUsage={setUsage}
+          onFreeSearchLimit={onFreeSearchLimit}
           buttonLabel="Search this area"
           resultsHeading={`${topic || 'Local services'} in ${location.label}`}
         />
@@ -2073,8 +2407,7 @@ function SectionPage({ page, onBudget, search, setSearch }) {
   );
 }
 
-function AssistantPage({ onOpenChat, firstName, localModel }) {
-  const model = localModel || 'qwen3:4b';
+function AssistantPage({ onOpenChat, firstName }) {
   return (
     <section className="section-page assistant-page">
       <div className="section-hero">
@@ -2090,7 +2423,7 @@ function AssistantPage({ onOpenChat, firstName, localModel }) {
         <div>
           <span className="section-kicker">LOCAL AI GUIDE</span>
           <h2>What’s on your mind, {firstName}?</h2>
-          <p>The guide uses Ollama and the <code>{model}</code> model on this computer. Install Ollama and run <code>ollama pull {model}</code> if it isn’t available. Optional web search uses Brave Search; the Brave key provides sources, not AI answers.</p>
+          <p>Start with general guidance on this computer. When you want more specific or current details, request a web lookup; only then is your question and selected location sent to web search. Searches use a shared monthly allowance.</p>
           <button className="primary-button" onClick={onOpenChat}>Start a conversation <ArrowRight size={16} /></button>
         </div>
       </div>
@@ -2098,16 +2431,64 @@ function AssistantPage({ onOpenChat, firstName, localModel }) {
   );
 }
 
-function PreferencesPage({ displayName, nameDraft, setNameDraft, onSave }) {
+function PreferencesPage({
+  nameDraft,
+  hasUnsavedProfileName,
+  setNameDraft,
+  onSave,
+  isSavingProfile,
+  profileSaveMessage,
+  profileSaveError,
+  themeChoice,
+  onThemeChange,
+  onReplayTour,
+  tourStorageError,
+}) {
   return <section className="section-page preferences-page">
     <div className="section-hero"><div className="section-hero-copy"><div className="eyebrow"><span className="eyebrow-line" /> YOUR EXPERIENCE</div><h1>Make SettleUp feel like yours.</h1><p>Keep your profile and starting location up to date as your plans change.</p></div><div className="section-hero-icon"><Settings size={46} strokeWidth={1.35} /></div></div>
     <div className="preferences-card"><div className="preferences-heading"><div className="title-icon budget-icon"><Settings size={18} /></div><div><h2>Profile name</h2><p>This name appears in your welcome message and profile.</p></div></div>
       <label className="input-label" htmlFor="profile-name">Your name</label>
-      <div className="money-input"><input id="profile-name" maxLength={60} value={nameDraft} onChange={(event) => setNameDraft(event.target.value)} aria-label="Your profile name" /></div>
-      <button className="primary-button" disabled={!nameDraft.trim() || nameDraft.trim() === displayName} onClick={onSave}>Save changes <Check size={16} /></button>
+      <div className="money-input"><input id="profile-name" maxLength={60} autoCapitalize="words" value={nameDraft} onChange={(event) => setNameDraft(event.target.value)} placeholder="Enter your name" aria-label="Your profile name" /></div>
+      <button className="primary-button" disabled={!nameDraft.trim() || !hasUnsavedProfileName || isSavingProfile} onClick={onSave}>{isSavingProfile ? 'Saving…' : 'Save changes'} <Check size={16} /></button>
+      {profileSaveMessage && <p className={`profile-save-message ${profileSaveError ? 'error' : ''}`} role={profileSaveError ? 'alert' : 'status'}>{profileSaveMessage}</p>}
     </div>
-    <div className="local-data-note"><ShieldCheck size={17} /><div><strong>Account security is not connected yet.</strong><span>This preview does not have sign-in or password management. Connect and configure an authentication provider before storing real account information.</span></div></div>
+    <div className="preferences-card"><div className="preferences-heading"><div className="title-icon budget-icon"><Sun size={18} /></div><div><h2>Appearance</h2><p>Choose how SettleUp looks on this device.</p></div></div>
+      <div className="theme-options" role="group" aria-label="Color theme">
+        <button type="button" className={themeChoice === 'light' ? 'selected' : ''} aria-pressed={themeChoice === 'light'} onClick={() => onThemeChange('light')}><Sun size={16} /> Light</button>
+        <button type="button" className={themeChoice === 'dark' ? 'selected' : ''} aria-pressed={themeChoice === 'dark'} onClick={() => onThemeChange('dark')}><Moon size={16} /> Dark</button>
+        <button type="button" className={themeChoice === 'system' ? 'selected' : ''} aria-pressed={themeChoice === 'system'} onClick={() => onThemeChange('system')}><Monitor size={16} /> System</button>
+      </div>
+    </div>
+    <div className="preferences-card"><div className="preferences-heading"><div className="title-icon budget-icon"><RefreshCw size={18} /></div><div><h2>App tour</h2><p>Want a refresher? Walk through the main parts of SettleUp again.</p></div></div>
+      <button className="secondary-button tour-replay-button" onClick={onReplayTour}><RefreshCw size={15} /> Take the tour again</button>
+      {tourStorageError && <p className="profile-save-message error" role="status">{tourStorageError}</p>}
+    </div>
+    <div className="local-data-note"><ShieldCheck size={17} /><div><strong>Your profile is connected.</strong><span>Your name is saved to your Firebase account and used the next time you sign in.</span></div></div>
   </section>;
+}
+
+function AppTour({ step, stepIndex, totalSteps, storageError, onBack, onNext, onSkip }) {
+  const progress = ((stepIndex + 1) / totalSteps) * 100;
+  return <div className="tour-backdrop" role="presentation">
+    <section className="tour-dialog" role="dialog" aria-modal="true" aria-labelledby="tour-title">
+      <div className="tour-dialog-heading">
+        <span className="section-kicker">A QUICK SETTLEUP TOUR</span>
+        <button className="icon-button" aria-label="Skip tour" onClick={onSkip}><X size={18} /></button>
+      </div>
+      <div className="tour-progress-label">Step {stepIndex + 1} of {totalSteps}</div>
+      <div className="tour-progress-track" role="progressbar" aria-valuemin={1} aria-valuemax={totalSteps} aria-valuenow={stepIndex + 1}>
+        <span style={{ width: `${progress}%` }} />
+      </div>
+      <h2 id="tour-title">{step.title}</h2>
+      <p>{step.description}</p>
+      {storageError && <p className="tour-storage-error" role="status">{storageError}</p>}
+      <div className="tour-actions">
+        <button className="secondary-button" disabled={stepIndex === 0} onClick={onBack}>Back</button>
+        <button className="text-link tour-skip-button" onClick={onSkip}>Skip tour</button>
+        <button className="primary-button" onClick={onNext}>{stepIndex === totalSteps - 1 ? 'Finish tour' : 'Next'} <ArrowRight size={15} /></button>
+      </div>
+    </section>
+  </div>;
 }
 
 function BudgetModal({ rent, setRent, income, setIncome, share, currency, onClose }) {
@@ -2128,23 +2509,40 @@ function BudgetModal({ rent, setRent, income, setIncome, share, currency, onClos
   </div>;
 }
 
+function PremiumPrompt({ usage, onClose }) {
+  const searchLimit = usage?.limit || 20;
+  return <div className="modal-backdrop premium-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+    <section className="budget-modal premium-modal" role="dialog" aria-modal="true" aria-labelledby="premium-title">
+      <div className="modal-head"><div className="title-icon budget-icon"><Sparkles size={18} /></div><button className="icon-button" aria-label="Close Premium information" onClick={onClose}><X size={20} /></button></div>
+      <span className="section-kicker">SETTLEUP PREMIUM</span>
+      <h2 id="premium-title">You’ve used this month’s free web searches.</h2>
+      <p>Your general SettleUp guidance is still available. Premium plans are coming soon, but subscriptions and payments are not enabled yet.</p>
+      <div className="estimate-result">
+        <div className="estimate-result-top"><span>Free monthly searches</span><strong>{searchLimit}</strong></div>
+        <p>Your free web-search allowance will be available again next month.</p>
+      </div>
+      <button className="primary-button modal-done" onClick={onClose}>Continue with general guidance</button>
+      <div className="modal-footnote"><ShieldCheck size={14} /> No payment will be taken.</div>
+    </section>
+  </div>;
+}
+
 function AssistantPanel({
   messages,
   question,
   setQuestion,
   firstName,
   isSending,
-  includeWebSearch,
-  setIncludeWebSearch,
   usage,
   onSend,
+  onFindMoreSources,
   onConfirmWebSearch,
   onCancelWebSearch,
   onClose,
 }) {
   return <div className="assistant-overlay" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
     <section className="assistant-panel" role="dialog" aria-modal="true" aria-labelledby="assistant-title">
-      <header className="assistant-header"><div className="assistant-header-mark"><Sparkles size={18} /></div><div><strong id="assistant-title">Your SettleUp guide</strong><span>Local AI · optional Brave sources</span></div><button className="icon-button" aria-label="Close guide" onClick={onClose}><X size={20} /></button></header>
+      <header className="assistant-header"><div className="assistant-header-mark"><Sparkles size={18} /></div><div><strong id="assistant-title">Your SettleUp guide</strong><span>General guidance · current sources on request</span></div><button className="icon-button" aria-label="Close guide" onClick={onClose}><X size={20} /></button></header>
       <div className="chat-content"><div className="chat-welcome"><div className="chat-sparkle"><Sparkles size={20} /></div><h2>Hi {firstName}, how can I help?</h2><p>Ask about settling into a new place, or pick a starting point below.</p></div>
         <div className="suggestion-chips"><button type="button" disabled={isSending} onClick={() => setQuestion('What should I budget for when renting?')}>Renting basics <ArrowUpRight size={13} /></button><button type="button" disabled={isSending} onClick={() => setQuestion('What should I do in my first week?')}>First-week checklist <ArrowUpRight size={13} /></button><button type="button" disabled={isSending} onClick={() => setQuestion('Where can I look for community support?')}>Finding support <ArrowUpRight size={13} /></button></div>
         {messages.map((message, index) => (
@@ -2154,8 +2552,19 @@ function AssistantPanel({
               <div className="guide-message">
                 <Sparkles size={15} />
                 <div className="guide-response">
-                  {message.pending && <p className="guide-pending" role="status">Thinking through your question…</p>}
+                  {message.pending && <p className="guide-pending" role="status">{message.webSearchRequested ? 'Looking for current sources…' : 'Preparing a helpful starting point…'}</p>}
                   {message.answer && <p className="guide-answer">{message.answer}</p>}
+                  {!message.pending && !message.warning && !message.webSearchRequested && (message.answer || message.needsWebSearch) && (
+                    <div className="guide-more-info">
+                      <p>Would you like more specific, up-to-date information?</p>
+                      <button type="button" className="primary-button" disabled={isSending} onClick={() => onFindMoreSources(message.id, message.question, {
+                        answer: message.answer || '',
+                        localAiFailed: message.localAiFailed === true,
+                      })}>
+                        Find current sources <ArrowRight size={14} />
+                      </button>
+                    </div>
+                  )}
                   {message.error && <p className="guide-error" role="alert">{message.error}</p>}
                   {message.warning && (
                     <div className="guide-warning" role="alert">
@@ -2168,7 +2577,7 @@ function AssistantPanel({
                   )}
                   {Array.isArray(message.sources) && message.sources.length > 0 && (
                     <div className="guide-sources">
-                      <strong>Sources</strong>
+                      <strong>Current web sources</strong>
                       {message.sources.map((source) => (
                         <a key={source.url} href={source.url} target="_blank" rel="noreferrer">
                           <span>[{source.id}] {source.title}</span><small>{source.domain || 'Original source'}</small>
@@ -2184,20 +2593,13 @@ function AssistantPanel({
       </div>
       <form className="chat-form" onSubmit={onSend}>
         <div className="chat-web-options">
-          <label className="chat-web-toggle">
-            <input
-              type="checkbox"
-              checked={includeWebSearch}
-              onChange={(event) => setIncludeWebSearch(event.target.checked)}
-              disabled={isSending || !usage.searchConfigured || usage.remaining === 0}
-            />
-            <span>Use Brave web sources</span>
-          </label>
-          <small>{usage.searchConfigured ? `${usage.remaining} of ${usage.limit} free searches remain this month.` : 'Add a Brave Search API key in .env.local to enable web sources.'}</small>
+          <small>{usage.searchConfigured
+            ? `${usage.remaining} of ${usage.limit} free web searches remain this month.`
+            : 'Current web sources are not configured yet.'}</small>
         </div>
         <input value={question} onChange={(event) => setQuestion(event.target.value)} placeholder="Ask a question..." aria-label="Ask the SettleUp guide" />
         <button type="submit" aria-label={isSending ? 'Sending message' : 'Send message'} disabled={!question.trim() || isSending}><Send size={17} /></button>
-        <small className="chat-privacy-note">AI answers run on Ollama on this computer. If enabled, Brave receives your question and selected locations to find sources.</small>
+        <small className="chat-privacy-note">General responses are handled locally. A web lookup sends your question and selected locations only after you choose “Find current sources.”</small>
       </form>
     </section>
   </div>;

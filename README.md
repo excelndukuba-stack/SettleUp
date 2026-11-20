@@ -1,6 +1,6 @@
 # SettleUp
 
-SettleUp is a React + Vite prototype for helping people plan a move and find trusted starting resources.
+SettleUp is a React + Vite prototype that helps travelers settle into new areas by planning a move and finding trusted starting resources.
 
 ## Run locally
 

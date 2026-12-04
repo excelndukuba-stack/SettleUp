@@ -9,6 +9,7 @@
 .public-nav a:hover, .public-footer > a:last-child:hover { color: #2868ee; }
 .public-nav .public-nav-cta { display: inline-flex; min-height: 39px; align-items: center; gap: 7px; padding: 0 14px; color: #fff; background: #2868ee; border-radius: 8px; }
 .public-nav .public-nav-cta:hover { color: #fff; background: #1e56c9; }
+.install-app-control--public .install-app-button { min-height: 39px; }
 .public-main { width: min(1120px, calc(100% - 48px)); margin: 0 auto; padding: 42px 0 76px; }
 .public-hero { position: relative; display: grid; min-height: 390px; grid-template-columns: minmax(0, 1fr) minmax(280px, .82fr); align-items: center; gap: 32px; overflow: hidden; padding: 46px 50px; background: linear-gradient(118deg, #fff 0%, #f3f7ff 75%, #eaf1ff 100%); border: 1px solid #e7edf7; border-radius: 20px; }
 .public-hero-copy { position: relative; z-index: 1; max-width: 570px; }
@@ -117,6 +118,8 @@
   .public-nav { gap: 12px; }
   .public-nav a { font-size: 11px; }
   .public-nav .public-nav-cta { min-height: 35px; padding: 0 9px; }
+  .install-app-control--public .install-app-button { width: 35px; min-height: 35px; padding: 0; }
+  .install-app-control--public .install-app-button span { display: none; }
   .public-main { padding-top: 21px; }
   .public-hero { gap: 12px; padding: 28px 20px 12px; border-radius: 14px; }
   .public-hero h1 { font-size: 35px; }

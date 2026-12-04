@@ -25,6 +25,14 @@ Firebase's web configuration is included in client-side code at build time; it i
 
 The [GitHub Pages workflow](.github/workflows/pages.yml) publishes a public frontend preview at [https://excelndukuba-stack.github.io/SettleUp/](https://excelndukuba-stack.github.io/SettleUp/) after a successful run on `main`. It does not publish `.env.local` or provider credentials. This preview cannot run the Express API or Ollama model; Firebase sign-in is also unconfigured in the workflow. Use it to test the public pages and layout only. The signed-in app's live tools need a separately hosted, secured API before they can be tested online.
 
+## Install SettleUp
+
+The HTTPS preview can be installed from the browser using **Install app** or the browser's **Add to Home Screen** option. On iPhone or iPad, use Safari's **Share → Add to Home Screen**. The PWA caches only its static app files for quicker launch and automatic updates; sign-in, AI, search, and other live tools still require an internet connection and a hosted backend. No AI model is downloaded to the device.
+
+## User feedback
+
+Feedback collection is not enabled yet because the public preview has no secure submission backend. The planned default is anonymous feedback with optional contact details only by explicit choice. Search/chat history will not be attached automatically, and suggestions will be reviewed by people and shipped through tested releases—not applied directly to code or model behavior.
+
 ## Proposed production hosting path (not deployed)
 
 - **Frontend and API routing:** Use Firebase Hosting for the Vite build and rewrite `/api/**` to a Cloud Run Express service. This keeps the app's existing same-origin `/api` requests and hash-based routes; Firebase Hosting supports rewrites to Cloud Run containers. Hosting currently lists 10 GB stored and 360 MB/day data transfer in its no-cost allowance, then usage-based charges apply. See [Firebase Hosting configuration](https://firebase.google.com/docs/hosting/full-config#rewrites) and [Firebase pricing](https://firebase.google.com/pricing).

@@ -45,6 +45,12 @@ button { cursor: pointer; }
 .profile-text { display: grid; gap: 3px; }
 .profile-text strong { color: #29364d; font-size: 10px; }
 .profile-text span { color: #8c98ab; font-size: 9px; }
+.install-app-control { position: relative; display: inline-flex; }
+.install-app-button { display: inline-flex; min-height: 36px; align-items: center; justify-content: center; gap: 7px; padding: 0 10px; color: #52627c; background: #fff; border: 1px solid #e0e7f2; border-radius: 8px; font-size: 11px; font-weight: 700; white-space: nowrap; }
+.install-app-button:hover { color: #2868ee; border-color: #bbcef5; background: #f7faff; }
+.install-app-hint { position: absolute; top: calc(100% + 8px); right: 0; z-index: 30; width: min(260px, 82vw); padding: 10px 12px; color: #52627c; background: #fff; border: 1px solid #e0e7f2; border-radius: 8px; box-shadow: 0 8px 24px #17243b1c; font-size: 11px; line-height: 1.5; }
+.install-app-control--sidebar { display: flex; margin: 0 0 10px; }
+.install-app-control--sidebar .install-app-button { width: 100%; justify-content: flex-start; }
 .icon-button { display: grid; width: 31px; height: 31px; flex: 0 0 auto; place-items: center; color: #758199; background: transparent; border: 0; border-radius: 8px; }
 .icon-button:hover { color: #273853; background: #f2f5f9; }
 .profile-menu { margin-left: auto; }
@@ -482,6 +488,12 @@ h1, h2, h3, p { margin-top: 0; }
 .app-shell[data-theme='dark'] .home-shortcut:hover {
   color: #e7edf7;
   background: #28374d;
+}
+.app-shell[data-theme='dark'] .install-app-button,
+.app-shell[data-theme='dark'] .install-app-hint {
+  color: #c3cede;
+  background: #202d41;
+  border-color: #35445a;
 }
 .app-shell[data-theme='dark'] .theme-options button,
 .app-shell[data-theme='dark'] .choice-group button,

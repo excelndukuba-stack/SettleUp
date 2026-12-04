@@ -22,6 +22,7 @@ import {
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { auth } from './firebase.js';
 import { getSignUpValidationError } from './authValidation.js';
+import InstallAppButton from './InstallAppButton.jsx';
 import { capitalizeName } from './nameFormatting.js';
 import './public.css';
 
@@ -55,6 +56,7 @@ function PublicLayout({ children, user }) {
           <nav className="public-nav" aria-label="Public navigation">
             <Link to="/">Home</Link>
             <Link to="/about">About</Link>
+            <InstallAppButton className="install-app-control--public" />
             {user
               ? <Link className="public-nav-cta" to="/app">Open the app <ArrowRight size={15} /></Link>
               : <>

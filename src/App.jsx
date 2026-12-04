@@ -40,6 +40,7 @@ import {
 import { Map as MapLibreMap, Marker, NavigationControl, setWorkerUrl } from 'maplibre-gl';
 import { updateProfile } from 'firebase/auth';
 import { capitalizeName } from './nameFormatting.js';
+import InstallAppButton from './InstallAppButton.jsx';
 import {
   createChecklistStorageKey,
   readChecklistProgress,
@@ -934,6 +935,7 @@ function App({ user, onSignOut }) {
           </div>
           <button className={`nav-item settings-link ${activePage === 'preferences' ? 'active' : ''}`} aria-current={activePage === 'preferences' ? 'page' : undefined} onClick={() => navigate('preferences')}><Settings size={18} /><span>Preferences</span></button>
           <a className="public-about-link" href="#/about"><BookOpen size={16} /> About SettleUp</a>
+          <InstallAppButton className="install-app-control--sidebar" />
           <div className="profile-row">
             <div className="avatar">{displayName.trim().charAt(0).toUpperCase() || 'A'}</div>
             <div className="profile-text"><strong>{formattedDisplayName || 'Add your name'}</strong><span>{user.email}</span></div>

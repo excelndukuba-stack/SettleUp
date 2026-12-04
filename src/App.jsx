@@ -40,6 +40,11 @@ import {
 import { Map as MapLibreMap, Marker, NavigationControl, setWorkerUrl } from 'maplibre-gl';
 import { updateProfile } from 'firebase/auth';
 import { capitalizeName } from './nameFormatting.js';
+import {
+  createChecklistStorageKey,
+  readChecklistProgress,
+  toggleChecklistStep,
+} from './checklistStorage.js';
 import mapWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import 'maplibre-gl/dist/maplibre-gl.css';
 
@@ -163,9 +168,9 @@ const TOUR_STEPS = [
 ];
 
 const steps = [
-  { title: 'Get to know your new city', note: 'Explore essential places nearby', done: true, icon: MapPin },
-  { title: 'Plan your monthly budget', note: 'Estimate what it may cost to live here', done: false, icon: Wallet },
-  { title: 'Find your next opportunity', note: 'Explore work, school, and support', done: false, icon: Sparkles },
+  { title: 'Get to know your new city', note: 'Explore essential places nearby', icon: MapPin },
+  { title: 'Plan your monthly budget', note: 'Estimate what it may cost to live here', icon: Wallet },
+  { title: 'Find your next opportunity', note: 'Explore work, school, and support', icon: Sparkles },
 ];
 
 const resources = [
@@ -187,15 +192,19 @@ const movedResources = [
 ];
 
 const planningStarterSteps = [
-  { title: 'Explore your destination', detail: 'Preview the area and start noting places to research before you arrive.', action: 'map', actionLabel: 'Open map' },
-  { title: 'Plan housing and move-in costs', detail: 'Estimate rent and list the upfront costs to check in your destination.', action: 'budget', actionLabel: 'Open estimator' },
-  { title: 'Prepare for your first week', detail: 'Make a checklist of transport, everyday services, and local support to find.', action: 'community', actionLabel: 'Browse essentials' },
+  { id: 'housing-costs', title: 'Estimate housing and move-in costs', detail: 'Compare rent, deposits, utilities, and temporary accommodation.', action: 'budget', actionLabel: 'Open rent estimator' },
+  { id: 'documents', title: 'Prepare important documents', detail: 'Make a private list of documents to bring or verify; do not upload them here.', action: 'learning', actionLabel: 'Browse destination guides' },
+  { id: 'healthcare', title: 'Plan healthcare access', detail: 'Check how to register for care, prescriptions, or urgent help at your destination.', action: 'community', actionLabel: 'Browse local essentials' },
+  { id: 'transport', title: 'Plan your first-week transport', detail: 'Note how you will reach housing and everyday services, then confirm routes and access needs.', action: 'map', actionLabel: 'Open map' },
+  { id: 'essentials', title: 'List first-week essentials', detail: 'Track groceries, pharmacies, childcare, and community support to find after arrival.', action: 'community', actionLabel: 'Browse local essentials' },
 ];
 
 const movedStarterSteps = [
-  { title: 'Get oriented in your new area', detail: 'Explore the map and mark the places you need to find nearby.', action: 'map', actionLabel: 'Open map' },
-  { title: 'Review your local housing budget', detail: 'Estimate rent and regular costs in your destination’s currency.', action: 'budget', actionLabel: 'Open estimator' },
-  { title: 'Find nearby essentials and support', detail: 'Start a list of transit, groceries, pharmacies, libraries, and community help.', action: 'community', actionLabel: 'Browse essentials' },
+  { id: 'nearby-essentials', title: 'Find essentials near home', detail: 'Identify groceries, pharmacies, transit, and other places you may need regularly.', action: 'community', actionLabel: 'Browse local essentials' },
+  { id: 'healthcare', title: 'Set up healthcare access', detail: 'Check how local care, prescriptions, and urgent help work where you live.', action: 'community', actionLabel: 'Browse local essentials' },
+  { id: 'housing-costs', title: 'Review housing and utility costs', detail: 'Track rent, recurring bills, and any move-in costs that still need attention.', action: 'budget', actionLabel: 'Open rent estimator' },
+  { id: 'documents', title: 'Check address and document updates', detail: 'Verify whether local address registration or document updates apply to you.', action: 'learning', actionLabel: 'Browse destination guides' },
+  { id: 'work-support', title: 'Explore work and community support', detail: 'Note employment, education, language, or newcomer support you may want to find.', action: 'work', actionLabel: 'Explore work & income' },
 ];
 
 const pageDetails = {
@@ -304,6 +313,14 @@ function App({ user, onSignOut }) {
   });
   const [moveStatus, setMoveStatus] = useState('');
   const [starterPlanReady, setStarterPlanReady] = useState(false);
+  const [completedStarterSteps, setCompletedStarterSteps] = useState([]);
+  const [starterChecklistStorageMessage, setStarterChecklistStorageMessage] = useState('');
+  const starterChecklistStorageKey = createChecklistStorageKey(
+    user.uid,
+    moveStatus,
+    startingPlace.label,
+    destinationPlace.label,
+  );
   const [isSending, setIsSending] = useState(false);
   const [pendingGuide, setPendingGuide] = useState(null);
   const [usage, setUsage] = useState({
@@ -369,6 +386,25 @@ function App({ user, onSignOut }) {
     }
     if (!completed) setIsTourOpen(true);
   }, [tourStorageKey]);
+
+  useEffect(() => {
+    if (!moveStatus || !startingPlace.label || !destinationPlace.label) {
+      setCompletedStarterSteps([]);
+      setStarterChecklistStorageMessage('');
+      return;
+    }
+
+    try {
+      const validStepIds = new Set(
+        (moveStatus === 'moved' ? movedStarterSteps : planningStarterSteps).map((step) => step.id),
+      );
+      setCompletedStarterSteps(readChecklistProgress(localStorage, starterChecklistStorageKey, validStepIds));
+      setStarterChecklistStorageMessage('');
+    } catch {
+      setCompletedStarterSteps([]);
+      setStarterChecklistStorageMessage('Checklist progress could not be loaded from this browser.');
+    }
+  }, [starterChecklistStorageKey, moveStatus, startingPlace.label, destinationPlace.label]);
 
   useEffect(() => {
     document.documentElement.style.colorScheme = effectiveTheme;
@@ -766,9 +802,25 @@ function App({ user, onSignOut }) {
       ? movedResources
       : resources;
   const starterChecklist = moveStatus === 'moved' ? movedStarterSteps : planningStarterSteps;
+  const completedStarterStepCount = starterChecklist.filter((step) => completedStarterSteps.includes(step.id)).length;
+  const starterChecklistProgress = starterChecklist.length
+    ? Math.round((completedStarterStepCount / starterChecklist.length) * 100)
+    : 0;
   const filteredResources = relevantResources.filter((resource) =>
     `${resource.title} ${resource.detail} ${resource.category}`.toLowerCase().includes(search.toLowerCase()),
   );
+
+  function toggleStarterStep(stepId) {
+    const nextCompleted = toggleChecklistStep(completedStarterSteps, stepId);
+    setCompletedStarterSteps(nextCompleted);
+
+    try {
+      localStorage.setItem(starterChecklistStorageKey, JSON.stringify(nextCompleted));
+      setStarterChecklistStorageMessage('');
+    } catch {
+      setStarterChecklistStorageMessage('Progress is shown for this session but could not be saved in this browser.');
+    }
+  }
 
   async function handleSignOut() {
     try {
@@ -921,12 +973,34 @@ function App({ user, onSignOut }) {
                       <div><span className="section-kicker">{moveStatus === 'moved' ? 'YOUR SETTLING-IN CHECKLIST' : 'YOUR PRE-MOVE CHECKLIST'}</span><h3>{startingPlace.label} <ArrowRight size={15} /> {destinationPlace.label}</h3></div>
                       <span className="progress-pill"><span /> {moveStatus === 'moved' ? 'Settling in' : 'Planning ahead'}</span>
                     </div>
+                    <div className="starter-plan-progress">
+                      <span>{completedStarterStepCount} of {starterChecklist.length} tasks complete</span>
+                      <div
+                        role="progressbar"
+                        aria-label="Checklist progress"
+                        aria-valuemin={0}
+                        aria-valuemax={starterChecklist.length}
+                        aria-valuenow={completedStarterStepCount}
+                      >
+                        <span style={{ width: `${starterChecklistProgress}%` }} />
+                      </div>
+                    </div>
                     <div className="starter-plan-grid">
                       {starterChecklist.map((step, index) => (
-                        <article key={step.title}>
-                          <span>0{index + 1}</span>
-                          <strong>{step.title}</strong>
-                          <small>{step.detail}</small>
+                        <article className={completedStarterSteps.includes(step.id) ? 'starter-step-complete' : ''} key={step.id}>
+                          <label className="starter-step-toggle">
+                            <input
+                              type="checkbox"
+                              checked={completedStarterSteps.includes(step.id)}
+                              aria-label={`${completedStarterSteps.includes(step.id) ? 'Uncheck' : 'Complete'} task: ${step.title}`}
+                              onChange={() => toggleStarterStep(step.id)}
+                            />
+                            <span className="starter-step-number">0{index + 1}</span>
+                            <span className="starter-step-copy">
+                              <strong>{step.title}</strong>
+                              <small>{step.detail}</small>
+                            </span>
+                          </label>
                           <button
                             className="text-link"
                             onClick={() => step.action === 'budget' ? setShowBudget(true) : navigate(step.action)}
@@ -936,7 +1010,8 @@ function App({ user, onSignOut }) {
                         </article>
                       ))}
                     </div>
-                    <p className="starter-plan-note">A practical starting checklist—not a live directory or legal, immigration, or financial advice.</p>
+                    {starterChecklistStorageMessage && <p className="starter-checklist-error" role="alert">{starterChecklistStorageMessage}</p>}
+                    <p className="starter-plan-note">Progress is saved on this device for this account and route. This is a practical checklist—not a live directory or legal, immigration, or financial advice.</p>
                   </div>
                 )}
               </section>
@@ -956,12 +1031,12 @@ function App({ user, onSignOut }) {
               <section className="journey-card">
                 <div className="journey-heading">
                   <div><span className="section-kicker">YOUR SETTLE-IN PLAN</span><h2>Start with what matters to you.</h2></div>
-                  <span className="progress-pill"><span /> 1 of 3 steps</span>
+                  <span className="progress-pill"><span /> 3 starting points</span>
                 </div>
                 <div className="step-list">
-                  {steps.map(({ title, note, done, icon: Icon }, index) => (
-                    <button className={`step-item ${done ? 'step-done' : ''}`} key={title} onClick={() => navigate(index === 1 ? 'housing' : index === 2 ? 'work' : 'community')}>
-                      <span className="step-icon">{done ? <Check size={17} /> : <Icon size={17} />}</span>
+                  {steps.map(({ title, note, icon: Icon }, index) => (
+                    <button className="step-item" key={title} onClick={() => navigate(index === 1 ? 'housing' : index === 2 ? 'work' : 'community')}>
+                      <span className="step-icon"><Icon size={17} /></span>
                       <span className="step-copy"><strong>{title}</strong><small>{note}</small></span>
                       <span className="step-arrow"><ArrowRight size={17} /></span>
                     </button>

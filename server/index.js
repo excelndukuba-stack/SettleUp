@@ -451,7 +451,10 @@ async function handleResourceSearch(req, res, categoryOverride) {
   let answer = clampText(req.body?.localAnswer, 6000);
   let localAiFailed = reuseLocalPlan && req.body?.localAiFailed === true;
   let needsWebSearch = reuseLocalPlan;
-  if (!reuseLocalPlan) {
+  if (!reuseLocalPlan && category === 'learning') {
+    needsWebSearch = true;
+    answer = getGeneralSearchGuidance(category);
+  } else if (!reuseLocalPlan) {
     try {
       await getOllamaModel();
       const plan = await getOllamaSearchPlan({ category, question: topic, location });

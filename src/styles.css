@@ -123,13 +123,21 @@ h1, h2, h3, p { margin-top: 0; }
 .starter-plan-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .starter-plan-heading h3 { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 5px 0 0; color: #34425a; font: 700 13px 'Manrope', sans-serif; }
 .starter-plan-heading h3 svg { color: #7d91b1; }
+.starter-plan-progress { display: flex; align-items: center; gap: 12px; margin-top: 12px; color: #74839a; font-size: 9px; }
+.starter-plan-progress > div { height: 6px; flex: 1; overflow: hidden; background: #e9eef6; border-radius: 99px; }
+.starter-plan-progress > div > span { display: block; height: 100%; background: #4b7cec; border-radius: inherit; transition: width .2s ease; }
 .starter-plan-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; margin-top: 12px; }
-.starter-plan-grid article { display: flex; min-height: 128px; flex-direction: column; align-items: flex-start; padding: 11px; background: #fff; border: 1px solid #edf0f5; border-radius: 9px; }
-.starter-plan-grid article > span { color: #7792c2; font-size: 8px; font-weight: 700; letter-spacing: .6px; }
-.starter-plan-grid article strong { margin-top: 6px; color: #3d4b62; font: 700 10px 'Manrope', sans-serif; }
-.starter-plan-grid article small { margin: 4px 0 9px; color: #8995a8; font-size: 8px; line-height: 1.5; }
+.starter-plan-grid article { display: flex; min-height: 150px; flex-direction: column; align-items: stretch; padding: 11px; background: #fff; border: 1px solid #edf0f5; border-radius: 9px; }
+.starter-plan-grid article.starter-step-complete { background: #f5faf7; border-color: #cfe7d8; }
+.starter-step-toggle { display: grid; grid-template-columns: 15px minmax(0, 1fr); align-content: start; gap: 4px 7px; cursor: pointer; }
+.starter-step-toggle input { grid-row: 1 / span 2; margin: 2px 0 0; accent-color: #3479e6; }
+.starter-step-number { color: #7792c2; font-size: 8px; font-weight: 700; letter-spacing: .6px; }
+.starter-step-copy { display: grid; gap: 4px; min-width: 0; }
+.starter-plan-grid article strong { color: #3d4b62; font: 700 10px 'Manrope', sans-serif; }
+.starter-plan-grid article small { margin: 0 0 9px; color: #8995a8; font-size: 8px; line-height: 1.5; }
 .starter-plan-grid article .text-link { margin-top: auto; font-size: 9px; }
 .starter-plan-note { margin: 9px 0 0; color: #9aa5b5; font-size: 8px; }
+.starter-checklist-error { margin: 9px 0 0; color: #a34a55; font-size: 9px; }
 .currency-converter-card { margin-bottom: 15px; padding: 18px 20px; background: linear-gradient(135deg, #fff, #f8faff); border: 1px solid #e8eef9; border-radius: 12px; }
 .currency-converter-card.currency-converter-compact { margin: 14px 0 0; padding: 13px; background: #f7f9fd; border-color: #e7ecf4; border-radius: 9px; }
 .currency-converter-compact .currency-converter-heading h2 { font-size: 12px; }
@@ -162,7 +170,6 @@ h1, h2, h3, p { margin-top: 0; }
 .step-item:last-child { border-right: 0; }
 .step-item:hover .step-arrow { color: #3271eb; transform: translateX(2px); }
 .step-icon { display: grid; width: 31px; height: 31px; flex: 0 0 auto; place-items: center; color: #527ee0; background: #eff4ff; border-radius: 9px; }
-.step-done .step-icon { color: #268064; background: #e9f6f0; }
 .step-copy { display: grid; gap: 4px; min-width: 0; }
 .step-copy strong { overflow: hidden; color: #38465d; font-size: 10px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .step-copy small { overflow: hidden; color: #939eb0; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
@@ -418,6 +425,12 @@ h1, h2, h3, p { margin-top: 0; }
 }
 .app-shell[data-theme='dark'] .ollama-search-answer p { color: #d3ddeb; }
 .app-shell[data-theme='dark'] .ollama-search-answer small { color: #a7b3c5; }
+.app-shell[data-theme='dark'] .starter-plan-grid article { color: #d3ddeb; background: #202d42; border-color: #34445c; }
+.app-shell[data-theme='dark'] .starter-plan-grid article.starter-step-complete { background: #1c352d; border-color: #37614e; }
+.app-shell[data-theme='dark'] .starter-plan-grid article strong { color: #e1e9f4; }
+.app-shell[data-theme='dark'] .starter-plan-progress { color: #a7b3c5; }
+.app-shell[data-theme='dark'] .starter-plan-progress > div { background: #33435a; }
+.app-shell[data-theme='dark'] .starter-checklist-error { color: #f0b8bd; }
 .app-shell[data-theme='dark'] .knowledge-search-error {
   color: #f0b8bd;
   background: #38252d;

@@ -9,6 +9,8 @@ SettleUp is a React + Vite prototype that helps travelers settle into new areas 
 3. Copy `.env.example` to `.env.local`.
 4. Run `npm run dev`.
 
+Run the focused automated tests with `npm test`; run a production bundle check with `npm run build`.
+
 The app and its local API bind to `127.0.0.1` only.
 
 ## Public pages and accounts
@@ -36,7 +38,7 @@ The current guide expects Ollama on the same computer as the local Express API, 
 
 ## Location-first start
 
-On the home dashboard, users choose whether they are planning a move or have already moved, then choose a starting place and destination. The selected status changes the checklist and starter resources. Selecting a destination updates the map focus and local currency. Checklist links lead to the map, rent estimator, and local-essentials page; these are planning aids, not a verified directory or professional advice.
+On the home dashboard, users choose whether they are planning a move or have already moved, then choose a starting place and destination. The selected status changes a five-task checklist covering housing, documents, healthcare, transport, and local support. Users can mark tasks complete; progress is saved only in browser storage, separately for the signed-in account and selected route. SettleUp does not collect or store the documents themselves. Checklist links lead to the map, rent estimator, and planning sections; these are planning aids, not a verified directory or professional advice.
 
 When both places are selected, the dashboard shows the monthly Housing rent amount in the selected destination currency and its equivalent in the starting location's currency when they differ. Both fields share the same rent value, so edits in either the converter or Housing planner stay in sync. The rate is the latest reference rate available from Frankfurter; it is not a real-time transaction quote.
 

@@ -23,7 +23,7 @@ The public home, About, sign-up, and log-in pages use hash-based routes, which w
 
 Firebase's web configuration is included in client-side code at build time; it is not a password or server secret. Do not put private service-account credentials in the frontend. The current app does not use a cloud database, and saved guide activity is kept in this browser under the signed-in user's local key.
 
-GitHub Pages can serve the public frontend, but it cannot run the Express API, Ollama model, or resource-search endpoints. The signed-in app's live tools therefore need a separately hosted, reachable API before a GitHub Pages deployment can provide the full experience. Never publish `.env.local` or provider secrets.
+The [GitHub Pages workflow](.github/workflows/pages.yml) publishes a public frontend preview at [https://excelndukuba-stack.github.io/SettleUp/](https://excelndukuba-stack.github.io/SettleUp/) after a successful run on `main`. It does not publish `.env.local` or provider credentials. This preview cannot run the Express API or Ollama model; Firebase sign-in is also unconfigured in the workflow. Use it to test the public pages and layout only. The signed-in app's live tools need a separately hosted, secured API before they can be tested online.
 
 ## Proposed production hosting path (not deployed)
 

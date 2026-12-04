@@ -303,6 +303,7 @@ h1, h2, h3, p { margin-top: 0; }
 .knowledge-result-card { padding: 16px 18px; background: #fff; border: 1px solid #edf0f5; border-radius: 10px; }
 .knowledge-result-card h3 { margin: 0 0 6px; color: #34425a; font: 700 12px/1.5 'Manrope', sans-serif; }
 .knowledge-source-domain { display: block; margin-bottom: 8px; color: #5478bb; font-size: 9px; overflow-wrap: anywhere; }
+.knowledge-source-date { display: block; margin: -4px 0 8px; color: #8995a8; font-size: 9px; line-height: 1.5; }
 .knowledge-result-card p { margin: 0 0 10px; color: #78859a; font-size: 10px; line-height: 1.65; }
 .knowledge-result-card .text-link { text-decoration: none; }
 .knowledge-results .local-data-note { margin-top: 12px; }
@@ -686,7 +687,8 @@ h1, h2, h3, p { margin-top: 0; }
 .app-shell[data-theme='dark'] .chat-web-options small,
 .app-shell[data-theme='dark'] .chat-form small,
 .app-shell[data-theme='dark'] .guide-pending,
-.app-shell[data-theme='dark'] .guide-sources small {
+.app-shell[data-theme='dark'] .guide-sources small,
+.app-shell[data-theme='dark'] .knowledge-source-date {
   color: #a7b3c5;
 }
 .app-shell[data-theme='dark'] .suggestion-chips button,

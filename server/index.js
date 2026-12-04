@@ -1,4 +1,10 @@
 import dotenv from 'dotenv';
+import {
+  formatSourcePageDate,
+  isGovernmentDomain,
+  prioritizeOfficialSources,
+} from './sourceMetadata.js';
+import { evaluateWebSearchQuota } from './searchQuota.js';
 import express from 'express';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -14,7 +20,7 @@ const ollamaModel = process.env.OLLAMA_MODEL || 'qwen3:4b';
 const parsedSearchLimit = Number.parseInt(process.env.FREE_MONTHLY_SEARCH_LIMIT || '20', 10);
 const freeSearchLimit = Number.isFinite(parsedSearchLimit) ? Math.max(0, parsedSearchLimit) : 0;
 const projectRoot = fileURLToPath(new URL('../', import.meta.url));
-const usageFile = join(projectRoot, '.settleup-data', 'usage.json');
+const usageFile = process.env.SETTLEUP_USAGE_FILE || join(projectRoot, '.settleup-data', 'usage.json');
 const photonCache = new Map();
 const currencyRateCache = new Map();
 let photonQueue = Promise.resolve();
@@ -301,7 +307,7 @@ async function getOllamaSearchPlan({ category, question, location, origin = '' }
 
 async function createGuideAnswer(question, origin, destination, sources = []) {
   const context = sources.length
-    ? `\n\nCurrent web sources (cite only these with [number]):\n${sources.map((source) => `[${source.id}] ${source.title}\n${source.description}\n${source.url}`).join('\n\n')}`
+    ? `\n\nCurrent web sources (cite only these with [number]):\n${sources.map((source) => `[${source.id}] ${source.title}\nPage date: ${source.pageDate || 'not supplied by the search provider'}\n${source.description}\n${source.url}`).join('\n\n')}`
     : '';
   const userPrompt = [
     `Current or starting location: ${origin || 'not provided'}.`,
@@ -313,7 +319,7 @@ async function createGuideAnswer(question, origin, destination, sources = []) {
   return requestOllamaChat([
     {
       role: 'system',
-      content: 'You are SettleUp, a practical guide for people settling in a new place. Give concise, actionable checklists of no more than five bullets and under 120 words. Return only the answer, not internal reasoning. For immigration, legal, employment, housing, or benefits questions, distinguish general information from advice and tell the user to confirm current rules with the relevant official authority. Never invent requirements, links, or citations. If web sources are provided, cite claims with their [number] and prioritize official government, consular, public-service, and established nonprofit sources. If no sources are provided, say you cannot verify current requirements and do not present guesses as current facts. Do not ask for passport numbers, account credentials, or other sensitive personal details.',
+      content: 'You are SettleUp, a practical guide for people settling in a new place. Give concise, actionable checklists of no more than five bullets and under 120 words. Return only the answer, not internal reasoning. For immigration, legal, employment, housing, or benefits questions, distinguish general information from advice and tell the user to confirm current rules with the relevant official authority. Never invent requirements, links, or citations. If web sources are provided, cite claims with their [number], prefer official government, consular, and public-service sources, and avoid treating missing page dates as current. If no sources are provided, clearly say the guidance is general and not verified for the selected location; do not present guesses as current local facts. Do not ask for passport numbers, account credentials, or other sensitive personal details.',
     },
     { role: 'user', content: userPrompt },
   ], { temperature: 0.2 });
@@ -359,6 +365,7 @@ async function searchWeb(query) {
         domain,
         isGovernmentSource: isGovernmentDomain(domain),
         description: clampText(result.description || result.extra_snippets?.[0] || '', 500),
+        pageDate: formatSourcePageDate(result.page_age),
       };
     })
     .filter(Boolean)
@@ -366,29 +373,13 @@ async function searchWeb(query) {
     .map((result, index) => ({ ...result, id: index + 1 }));
 }
 
-function isGovernmentDomain(hostname) {
-  const knownDomains = [
-    'canada.ca',
-    'europa.eu',
-    'bund.de',
-    'service-public.fr',
-  ];
-  if (knownDomains.some((domain) => hostname === domain || hostname.endsWith(`.${domain}`))) return true;
-
-  const labels = hostname.split('.');
-  const governmentLabels = new Set(['gov', 'govt', 'gouv', 'gob', 'gc']);
-  return labels.some((label, index) => (
-    governmentLabels.has(label) && (index === labels.length - 1 || index === labels.length - 2)
-  ));
-}
-
 function buildResourceSearchQueries(category, topic, location) {
   const primary = {
-    housing: `${topic} reputable rental listings property websites in ${location}`,
-    jobs: `${topic} job openings established job boards official employer careers in ${location}`,
-    'employment-support': `${topic} official employment support established nonprofit in ${location}`,
-    learning: `${topic} in ${location} official government and trusted community resources`,
-    community: `${topic} in ${location} local service locations, public facilities, and trusted community organizations`,
+    housing: `${topic} in ${location} local housing authority official tenant resources trusted rental listings`,
+    jobs: `${topic} in ${location} official employer careers local workforce services established job boards`,
+    'employment-support': `${topic} in ${location} local government workforce official employment support established nonprofit`,
+    learning: `${topic} in ${location} official local government public agencies trusted community organizations`,
+    community: `${topic} in ${location} official city county services public facilities libraries transit established nonprofits`,
   }[category];
   const governmentFallback = {
     housing: `official government housing policy tenant rights rental assistance housing taxes in ${location}`,
@@ -426,7 +417,7 @@ function getGeneralSearchGuidance(category) {
     community: 'Check official city service directories, public libraries, community centers, and established nonprofits. Confirm hours, location, and eligibility directly before visiting.',
     'settling-in guide': 'Start with the relevant official local agency and trusted community organizations. Verify dates, requirements, fees, and contact details directly before acting.',
   };
-  return guidance[category] || guidance.learning;
+  return `${guidance[category] || guidance.learning} This is general guidance, not verified information for your selected location.`;
 }
 
 async function handleResourceSearch(req, res, categoryOverride) {
@@ -515,19 +506,23 @@ async function handleResourceSearch(req, res, categoryOverride) {
       fallbackStatus,
     );
   }
-  if (freeSearchLimit === 0) {
+  const quotaDecision = evaluateWebSearchQuota({
+    used: usage.webSearches,
+    limit: freeSearchLimit,
+    acknowledgedWarning,
+  });
+  if (quotaDecision.status === 'disabled') {
     return jsonResponse(res, 403, 'WEB_SEARCH_DISABLED', 'Current web searches are disabled until a monthly limit is configured.', fallbackStatus);
   }
-  if (usage.webSearches >= freeSearchLimit) {
+  if (quotaDecision.status === 'limit') {
     return jsonResponse(res, 429, 'FREE_SEARCH_LIMIT_REACHED', 'The free monthly web-search limit has been reached. No search was made.', fallbackStatus);
   }
 
-  const warningThreshold = Math.max(1, Math.ceil(freeSearchLimit * 0.8));
-  if (usage.webSearches + 1 >= warningThreshold && !acknowledgedWarning) {
+  if (quotaDecision.status === 'warning') {
     return res.status(409).json({
       error: {
         code: 'FREE_SEARCH_WARNING',
-        message: `This lookup will use one of your last ${freeSearchLimit - usage.webSearches} free web searches this month. Continue?`,
+        message: `This lookup will use one of your last ${quotaDecision.remaining} free web searches this month. Continue?`,
       },
       ...fallbackStatus,
       skipLocalAi: true,
@@ -547,7 +542,7 @@ async function handleResourceSearch(req, res, categoryOverride) {
       sources = governmentSources.filter((source) => source.isGovernmentSource);
       fallbackUsed = true;
     }
-    sources.sort((left, right) => Number(right.isGovernmentSource) - Number(left.isGovernmentSource));
+    sources = prioritizeOfficialSources(sources);
     sources = sources.map((source, index) => ({ ...source, id: index + 1 }));
     res.json({
       topic,
@@ -676,18 +671,22 @@ app.post('/api/guide', async (req, res) => {
       fallbackStatus,
     );
   }
-  if (freeSearchLimit === 0) {
+  const quotaDecision = evaluateWebSearchQuota({
+    used: usage.webSearches,
+    limit: freeSearchLimit,
+    acknowledgedWarning,
+  });
+  if (quotaDecision.status === 'disabled') {
     return jsonResponse(res, 403, 'WEB_SEARCH_DISABLED', 'Current web searches are disabled until a monthly limit is configured.', fallbackStatus);
   }
-  if (usage.webSearches >= freeSearchLimit) {
+  if (quotaDecision.status === 'limit') {
     return jsonResponse(res, 429, 'FREE_SEARCH_LIMIT_REACHED', 'The free monthly web-search limit has been reached. No search was made.', fallbackStatus);
   }
-  const warningThreshold = Math.max(1, Math.ceil(freeSearchLimit * 0.8));
-  if (usage.webSearches + 1 >= warningThreshold && !acknowledgedWarning) {
+  if (quotaDecision.status === 'warning') {
     return res.status(409).json({
       error: {
         code: 'FREE_SEARCH_WARNING',
-        message: `This lookup will use one of your last ${freeSearchLimit - usage.webSearches} free web searches this month. Continue?`,
+        message: `This lookup will use one of your last ${quotaDecision.remaining} free web searches this month. Continue?`,
       },
       ...fallbackStatus,
       skipLocalAi: true,
@@ -696,7 +695,7 @@ app.post('/api/guide', async (req, res) => {
 
   let sources = [];
   try {
-    const searchQuery = `${question} ${origin ? `from ${origin}` : ''} ${destination ? `in ${destination}` : ''} official government and trusted community resources`;
+    const searchQuery = `${question} ${origin ? `from ${origin}` : ''} ${destination ? `in ${destination}` : ''} official local government public agencies and trusted community resources`;
     sources = await searchWeb(searchQuery.slice(0, 500));
     await recordWebSearch(usage);
   } catch (error) {
@@ -714,6 +713,7 @@ app.post('/api/guide', async (req, res) => {
   }
 
   const searchProvider = localAiFailed ? 'brave-fallback' : 'ollama+brave';
+  sources = prioritizeOfficialSources(sources).map((source, index) => ({ ...source, id: index + 1 }));
   if (localAiFailed) {
     answer = 'Here are current sources you can review. Verify important details with the original sources.';
   } else if (sources.length > 0) {

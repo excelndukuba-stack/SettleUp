@@ -129,8 +129,85 @@ function currencyForPlace(place) {
   return place?.currency || countryToCurrency[countryCode] || '';
 }
 
+function SourcePageDate({ pageDate }) {
+  return (
+    <small className="knowledge-source-date">
+      {pageDate ? `Brave page date: ${pageDate}` : 'Brave did not supply a page date.'}
+    </small>
+  );
+}
+
+function StarterPlan({
+  moveStatus,
+  startingPlace,
+  destinationPlace,
+  steps,
+  completedSteps,
+  completedStepCount,
+  progress,
+  onToggleStep,
+  onNavigate,
+  onBudget,
+  storageMessage,
+}) {
+  return (
+    <div className="starter-plan" aria-live="polite">
+      <div className="starter-plan-heading">
+        <div>
+          <span className="section-kicker">{moveStatus === 'moved' ? 'YOUR SETTLING-IN CHECKLIST' : 'YOUR PRE-MOVE CHECKLIST'}</span>
+          <h3>{startingPlace.label} <ArrowRight size={15} /> {destinationPlace.label}</h3>
+        </div>
+        <span className="progress-pill"><span /> {moveStatus === 'moved' ? 'Settling in' : 'Planning ahead'}</span>
+      </div>
+      <div className="starter-plan-progress">
+        <span>{completedStepCount} of {steps.length} tasks complete</span>
+        <div
+          role="progressbar"
+          aria-label="Checklist progress"
+          aria-valuemin={0}
+          aria-valuemax={steps.length}
+          aria-valuenow={completedStepCount}
+        >
+          <span style={{ width: `${progress}%` }} />
+        </div>
+      </div>
+      <div className="starter-plan-grid">
+        {steps.map((step, index) => {
+          const isComplete = completedSteps.includes(step.id);
+          return (
+            <article className={isComplete ? 'starter-step-complete' : ''} key={step.id}>
+              <label className="starter-step-toggle">
+                <input
+                  type="checkbox"
+                  checked={isComplete}
+                  aria-label={`${isComplete ? 'Uncheck' : 'Complete'} task: ${step.title}`}
+                  onChange={() => onToggleStep(step.id)}
+                />
+                <span className="starter-step-number">0{index + 1}</span>
+                <span className="starter-step-copy">
+                  <strong>{step.title}</strong>
+                  <small>{step.detail}</small>
+                </span>
+              </label>
+              <button
+                className="text-link"
+                onClick={() => step.action === 'budget' ? onBudget() : onNavigate(step.action)}
+              >
+                {step.actionLabel} <ArrowRight size={14} />
+              </button>
+            </article>
+          );
+        })}
+      </div>
+      {storageMessage && <p className="starter-checklist-error" role="alert">{storageMessage}</p>}
+      <p className="starter-plan-note">Progress is saved on this device for this account and route. This is a practical checklist—not a live directory or legal, immigration, or financial advice.</p>
+    </div>
+  );
+}
+
 const navigation = [
   { id: 'overview', label: 'Overview', icon: Home },
+  { id: 'checklist', label: 'Move checklist', icon: Check },
   { id: 'housing', label: 'Housing', icon: Building2 },
   { id: 'work', label: 'Work & income', icon: BriefcaseBusiness },
   { id: 'learning', label: 'Learning', icon: GraduationCap },
@@ -147,7 +224,7 @@ const TOUR_STEPS = [
   },
   {
     title: 'Explore your planning sections',
-    description: 'Use the sidebar to explore housing, work and income, learning, local essentials, and the map.',
+    description: 'Open your Move checklist from the sidebar, then explore housing, work and income, learning, local essentials, and the map.',
     page: 'housing',
   },
   {
@@ -960,7 +1037,10 @@ function App({ user, onSignOut }) {
                   <button
                     className="primary-button"
                     disabled={!moveStatus || !startingPlace.label || !destinationPlace.label}
-                    onClick={() => setStarterPlanReady(true)}
+                    onClick={() => {
+                      setStarterPlanReady(true);
+                      navigate('checklist');
+                    }}
                   >
                     {moveStatus === 'moved' ? 'Build my settling-in checklist' : 'Build my moving checklist'} <ArrowRight size={16} />
                   </button>
@@ -968,51 +1048,19 @@ function App({ user, onSignOut }) {
                 </div>
                 {locationMessage && <div className="location-status" role="status">{locationMessage}</div>}
                 {starterPlanReady && (
-                  <div className="starter-plan" aria-live="polite">
-                    <div className="starter-plan-heading">
-                      <div><span className="section-kicker">{moveStatus === 'moved' ? 'YOUR SETTLING-IN CHECKLIST' : 'YOUR PRE-MOVE CHECKLIST'}</span><h3>{startingPlace.label} <ArrowRight size={15} /> {destinationPlace.label}</h3></div>
-                      <span className="progress-pill"><span /> {moveStatus === 'moved' ? 'Settling in' : 'Planning ahead'}</span>
-                    </div>
-                    <div className="starter-plan-progress">
-                      <span>{completedStarterStepCount} of {starterChecklist.length} tasks complete</span>
-                      <div
-                        role="progressbar"
-                        aria-label="Checklist progress"
-                        aria-valuemin={0}
-                        aria-valuemax={starterChecklist.length}
-                        aria-valuenow={completedStarterStepCount}
-                      >
-                        <span style={{ width: `${starterChecklistProgress}%` }} />
-                      </div>
-                    </div>
-                    <div className="starter-plan-grid">
-                      {starterChecklist.map((step, index) => (
-                        <article className={completedStarterSteps.includes(step.id) ? 'starter-step-complete' : ''} key={step.id}>
-                          <label className="starter-step-toggle">
-                            <input
-                              type="checkbox"
-                              checked={completedStarterSteps.includes(step.id)}
-                              aria-label={`${completedStarterSteps.includes(step.id) ? 'Uncheck' : 'Complete'} task: ${step.title}`}
-                              onChange={() => toggleStarterStep(step.id)}
-                            />
-                            <span className="starter-step-number">0{index + 1}</span>
-                            <span className="starter-step-copy">
-                              <strong>{step.title}</strong>
-                              <small>{step.detail}</small>
-                            </span>
-                          </label>
-                          <button
-                            className="text-link"
-                            onClick={() => step.action === 'budget' ? setShowBudget(true) : navigate(step.action)}
-                          >
-                            {step.actionLabel} <ArrowRight size={14} />
-                          </button>
-                        </article>
-                      ))}
-                    </div>
-                    {starterChecklistStorageMessage && <p className="starter-checklist-error" role="alert">{starterChecklistStorageMessage}</p>}
-                    <p className="starter-plan-note">Progress is saved on this device for this account and route. This is a practical checklist—not a live directory or legal, immigration, or financial advice.</p>
-                  </div>
+                  <StarterPlan
+                    moveStatus={moveStatus}
+                    startingPlace={startingPlace}
+                    destinationPlace={destinationPlace}
+                    steps={starterChecklist}
+                    completedSteps={completedStarterSteps}
+                    completedStepCount={completedStarterStepCount}
+                    progress={starterChecklistProgress}
+                    onToggleStep={toggleStarterStep}
+                    onNavigate={navigate}
+                    onBudget={() => setShowBudget(true)}
+                    storageMessage={starterChecklistStorageMessage}
+                  />
                 )}
               </section>
 
@@ -1096,6 +1144,43 @@ function App({ user, onSignOut }) {
               </section>
               <div className="prototype-note"><ShieldCheck size={14} /> The profile and city start with sample details. Estimates are for planning only, not financial or legal advice.</div>
             </>
+          ) : activePage === 'checklist' ? (
+            <section className="section-page checklist-page">
+              <div className="section-hero">
+                <div className="section-hero-copy">
+                  <div className="eyebrow"><span className="eyebrow-line" /> A PLAN THAT FITS YOUR MOVE</div>
+                  <h1>Your checklist, <span>one step at a time.</span></h1>
+                  <p>Keep practical next steps for planning a move or settling into your new place in one easy-to-find section.</p>
+                </div>
+                <div className="section-hero-icon"><Check size={46} strokeWidth={1.4} /></div>
+              </div>
+              {starterPlanReady && moveStatus && startingPlace.label && destinationPlace.label ? (
+                <section className="onboarding-card">
+                  <StarterPlan
+                    moveStatus={moveStatus}
+                    startingPlace={startingPlace}
+                    destinationPlace={destinationPlace}
+                    steps={starterChecklist}
+                    completedSteps={completedStarterSteps}
+                    completedStepCount={completedStarterStepCount}
+                    progress={starterChecklistProgress}
+                    onToggleStep={toggleStarterStep}
+                    onNavigate={navigate}
+                    onBudget={() => setShowBudget(true)}
+                    storageMessage={starterChecklistStorageMessage}
+                  />
+                </section>
+              ) : (
+                <section className="onboarding-card checklist-setup-card">
+                  <span className="section-kicker">MAKE IT PERSONAL</span>
+                  <h2>Start with your moving status and route.</h2>
+                  <p>Choose whether you are planning a move or have already moved, then select both places. Your five-step checklist will be tailored to that route.</p>
+                  <button className="primary-button" onClick={() => navigate('overview')}>
+                    Set up my checklist <ArrowRight size={16} />
+                  </button>
+                </section>
+              )}
+            </section>
           ) : activePage === 'map' ? (
             <MapPage
               location={location}
@@ -1872,12 +1957,13 @@ function ResourceSearch({ category, topic, location, usage, setUsage, buttonLabe
                 <span className="knowledge-source-domain">
                   {result.domain} · {result.isGovernmentSource ? 'Government domain' : 'External source'}
                 </span>
+                <SourcePageDate pageDate={result.pageDate} />
                 <p>{result.description || 'Open the source to read more details.'}</p>
                 <a className="text-link" href={result.url} target="_blank" rel="noreferrer">View original source <ExternalLink size={14} /></a>
               </article>
             ))}
           </div>
-          <div className="local-data-note"><ShieldCheck size={17} /><div><strong>Verify important details with the source.</strong><span>Listings, employers, and services are not independently verified. Confirm availability, eligibility, laws, and contact details before paying, applying, or relying on a policy summary.</span></div></div>
+          <div className="local-data-note"><ShieldCheck size={17} /><div><strong>Verify important details with the source.</strong><span>Government domains are prioritized when available, but the label does not verify each page or claim. Listings, employers, and services are not independently verified; confirm availability, eligibility, laws, and contact details before acting.</span></div></div>
         </section>
       )}
     </div>
@@ -2359,12 +2445,13 @@ function LearningPage({ location, moveStatus, usage, setUsage, onFreeSearchLimit
               <article className="knowledge-result-card" key={result.url}>
                 <h3>{result.title}</h3>
                 <span className="knowledge-source-domain">{result.domain} · {result.isGovernmentSource ? 'Government domain' : 'External source'}</span>
+                <SourcePageDate pageDate={result.pageDate} />
                 <p>{result.description || 'Open the source to read more details.'}</p>
                 <a className="text-link" href={result.url} target="_blank" rel="noreferrer">View original source <ExternalLink size={14} /></a>
               </article>
             ))}
           </div>
-          <div className="local-data-note"><ShieldCheck size={17} /><div><strong>Check important details with the original source.</strong><span>Search summaries may be incomplete or outdated. Verify laws, licensing, transit, and public-service information with the relevant official authority.</span></div></div>
+          <div className="local-data-note"><ShieldCheck size={17} /><div><strong>Check important details with the original source.</strong><span>Official government domains are prioritized when available, but that label does not verify a page or its claims. Search summaries may be incomplete or outdated; verify laws, licensing, transit, and public-service information with the relevant authority.</span></div></div>
         </section>
       )}
     </section>
@@ -2653,9 +2740,12 @@ function AssistantPanel({
                   {Array.isArray(message.sources) && message.sources.length > 0 && (
                     <div className="guide-sources">
                       <strong>Current web sources</strong>
+                      <small className="source-list-note">Government domains appear first when available. This label is not independent verification; check important details with the original source.</small>
                       {message.sources.map((source) => (
                         <a key={source.url} href={source.url} target="_blank" rel="noreferrer">
-                          <span>[{source.id}] {source.title}</span><small>{source.domain || 'Original source'}</small>
+                          <span>[{source.id}] {source.title}</span>
+                          <small>{source.domain || 'Original source'}</small>
+                          <SourcePageDate pageDate={source.pageDate} />
                         </a>
                       ))}
                     </div>

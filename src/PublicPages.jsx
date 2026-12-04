@@ -21,6 +21,7 @@ import {
 } from 'firebase/auth';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { auth } from './firebase.js';
+import { getSignUpValidationError } from './authValidation.js';
 import { capitalizeName } from './nameFormatting.js';
 import './public.css';
 
@@ -226,17 +227,14 @@ export function AuthPage({ mode, user, authError }) {
       setError('Firebase sign-in is not configured yet. Add the Firebase web app settings to .env.local, enable Email/Password and Google sign-in, then restart SettleUp.');
       return;
     }
-    if (isSignup && password !== confirmPassword) {
-      setError('Those passwords do not match.');
-      return;
-    }
-    if (password.length < 8) {
-      setError('Use a password with at least 8 characters.');
-      return;
-    }
     const formattedName = capitalizeName(name);
-    if (isSignup && !formattedName) {
-      setError('Enter your name.');
+    const validationError = isSignup
+      ? getSignUpValidationError({ name: formattedName, password, confirmPassword })
+      : password.length < 8
+        ? 'Use a password with at least 8 characters.'
+        : '';
+    if (validationError) {
+      setError(validationError);
       return;
     }
 

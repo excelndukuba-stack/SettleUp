@@ -1,31 +1,91 @@
 import dotenv from 'dotenv';
+import { applicationDefault, getApp, getApps, initializeApp } from 'firebase-admin/app';
+import { getAppCheck } from 'firebase-admin/app-check';
+import { getAuth } from 'firebase-admin/auth';
+import { getFirestore } from 'firebase-admin/firestore';
 import {
   formatSourcePageDate,
   isGovernmentDomain,
   prioritizeOfficialSources,
 } from './sourceMetadata.js';
-import { evaluateWebSearchQuota } from './searchQuota.js';
+import { createApiSecurityMiddleware } from './apiSecurity.js';
+import { createSearchUsageStore } from './searchUsageStore.js';
 import express from 'express';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 dotenv.config({ path: '.env.local' });
 
 const app = express();
-const port = Number(process.env.API_PORT || 3001);
+app.disable('x-powered-by');
+const productionMode = process.env.NODE_ENV === 'production' || Boolean(process.env.K_SERVICE);
+const firebaseAuthEnabled = productionMode || process.env.API_AUTH_MODE === 'firebase';
+const configuredPort = Number(process.env.PORT || process.env.API_PORT || 3001);
+if (!Number.isInteger(configuredPort) || configuredPort < 1 || configuredPort > 65535) {
+  throw new Error('PORT must be a valid TCP port.');
+}
+const port = configuredPort;
+const host = productionMode ? '0.0.0.0' : '127.0.0.1';
 const photonBaseUrl = process.env.PHOTON_BASE_URL || 'https://photon.komoot.io';
-const ollamaBaseUrl = process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434';
+const ollamaBaseUrl = productionMode
+  ? ''
+  : process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434';
 const ollamaModel = process.env.OLLAMA_MODEL || 'qwen3:4b';
 const parsedSearchLimit = Number.parseInt(process.env.FREE_MONTHLY_SEARCH_LIMIT || '20', 10);
 const freeSearchLimit = Number.isFinite(parsedSearchLimit) ? Math.max(0, parsedSearchLimit) : 0;
+const parsedProjectSearchLimit = Number.parseInt(process.env.PROJECT_MONTHLY_SEARCH_LIMIT || '0', 10);
+const projectSearchLimit = Number.isFinite(parsedProjectSearchLimit)
+  ? Math.max(0, parsedProjectSearchLimit)
+  : 0;
 const projectRoot = fileURLToPath(new URL('../', import.meta.url));
 const usageFile = process.env.SETTLEUP_USAGE_FILE || join(projectRoot, '.settleup-data', 'usage.json');
+let firebaseAdminApp = null;
+let firestore = null;
+let verifyIdToken;
+let verifyAppCheckToken;
+
+if (firebaseAuthEnabled) {
+  const projectId = process.env.FIREBASE_PROJECT_ID
+    || process.env.GOOGLE_CLOUD_PROJECT
+    || process.env.GCLOUD_PROJECT;
+  if (!projectId) throw new Error('FIREBASE_PROJECT_ID must be configured for production API authentication.');
+  const expectedFirebaseAppId = process.env.FIREBASE_APP_ID;
+  if (!expectedFirebaseAppId) throw new Error('FIREBASE_APP_ID must be configured for production App Check.');
+
+  const credential = applicationDefault();
+  await credential.getAccessToken();
+  firebaseAdminApp = getApps().length
+    ? getApp()
+    : initializeApp({ credential, projectId });
+  verifyIdToken = (token) => getAuth(firebaseAdminApp).verifyIdToken(token, true);
+  verifyAppCheckToken = async (token) => {
+    const appCheckToken = await getAppCheck(firebaseAdminApp).verifyToken(token);
+    if (appCheckToken.appId !== expectedFirebaseAppId) {
+      throw Object.assign(new Error('The App Check token belongs to a different Firebase app.'), {
+        code: 'app-check/invalid-token',
+      });
+    }
+    return appCheckToken;
+  };
+  firestore = getFirestore(firebaseAdminApp);
+}
+
+const usageStore = createSearchUsageStore({ usageFile, firestore });
 const photonCache = new Map();
 const currencyRateCache = new Map();
 let photonQueue = Promise.resolve();
 let lastPhotonRequestAt = 0;
 
+app.use('/api', (_req, res, next) => {
+  res.set('Cache-Control', 'no-store');
+  res.set('X-Content-Type-Options', 'nosniff');
+  next();
+});
+app.use('/api', createApiSecurityMiddleware({
+  enabled: firebaseAuthEnabled,
+  verifyIdToken,
+  verifyAppCheckToken,
+}));
 app.use(express.json({ limit: '16kb' }));
 
 function jsonResponse(res, status, code, message, extra = {}) {
@@ -34,44 +94,6 @@ function jsonResponse(res, status, code, message, extra = {}) {
 
 function clampText(value, maxLength) {
   return typeof value === 'string' ? value.trim().slice(0, maxLength) : '';
-}
-
-function monthKey() {
-  return new Date().toISOString().slice(0, 7);
-}
-
-async function readUsage() {
-  let data;
-  try {
-    data = JSON.parse(await readFile(usageFile, 'utf8'));
-  } catch (error) {
-    if (error.code === 'ENOENT') return { month: monthKey(), webSearches: 0 };
-    throw error;
-  }
-  if (!data || typeof data !== 'object') throw new Error('The local usage counter is invalid.');
-  if (data.month !== monthKey()) return { month: monthKey(), webSearches: 0 };
-  if (!Number.isInteger(data.webSearches) || data.webSearches < 0) {
-    throw new Error('The local usage counter is invalid.');
-  }
-  return data;
-}
-
-async function writeUsage(usage) {
-  await mkdir(dirname(usageFile), { recursive: true });
-  await writeFile(usageFile, JSON.stringify(usage, null, 2), 'utf8');
-}
-
-async function recordWebSearch(usage) {
-  const updatedUsage = { ...usage, webSearches: usage.webSearches + 1 };
-  try {
-    await writeUsage(updatedUsage);
-  } catch (error) {
-    console.error('Could not save Brave search usage:', error.message);
-    const usageError = new Error('The Brave search completed, but the local usage counter could not be saved. Pause web searches until storage is available.');
-    usageError.code = 'USAGE_SAVE_FAILED';
-    throw usageError;
-  }
-  Object.assign(usage, updatedUsage);
 }
 
 function usageStatus(used) {
@@ -86,9 +108,44 @@ function usageStatus(used) {
     remaining,
     warning: freeSearchLimit > 0 && used >= warningThreshold,
     searchConfigured: Boolean(process.env.BRAVE_SEARCH_API_KEY),
-    localModel: ollamaModel,
+    localModel: productionMode ? '' : ollamaModel,
     premiumAvailable: false,
   };
+}
+
+function sendQuotaGate(res, decision, fallbackStatus, mayUseFallbackSearch = false) {
+  if (decision.status === 'project-limit') {
+    jsonResponse(
+      res,
+      429,
+      'PROJECT_SEARCH_BUDGET_REACHED',
+      'Web search is paused because the project monthly safety budget has been reached. No additional search was made.',
+      fallbackStatus,
+    );
+    return true;
+  }
+  if (decision.status === 'disabled') {
+    jsonResponse(res, 403, 'WEB_SEARCH_DISABLED', 'Current web searches are disabled until a monthly limit is configured.', fallbackStatus);
+    return true;
+  }
+  if (decision.status === 'limit') {
+    jsonResponse(res, 429, 'FREE_SEARCH_LIMIT_REACHED', 'The free monthly web-search limit has been reached. No additional search was made.', fallbackStatus);
+    return true;
+  }
+  if (decision.status === 'warning') {
+    res.status(409).json({
+      error: {
+        code: 'FREE_SEARCH_WARNING',
+        message: mayUseFallbackSearch
+          ? `This lookup may use one or more of your last ${decision.remaining} free web searches this month. Continue?`
+          : `This lookup will use one of your last ${decision.remaining} free web searches this month. Continue?`,
+      },
+      ...fallbackStatus,
+      skipLocalAi: true,
+    });
+    return true;
+  }
+  return false;
 }
 
 function normalizeFeature(feature) {
@@ -134,30 +191,19 @@ async function photonRequest(key, url) {
   return data;
 }
 
-app.get('/api/health', async (_req, res) => {
-  try {
-    const usage = await readUsage();
-    res.json({
-      ok: true,
-      usage: usageStatus(usage.webSearches),
-      localAiConfigured: Boolean(ollamaBaseUrl && ollamaModel),
-    });
-  } catch {
-    jsonResponse(res, 500, 'USAGE_UNAVAILABLE', 'Could not read the local usage counter.');
-  }
-});
+app.get('/api/health', (_req, res) => res.json({ ok: true }));
 
-app.get('/api/usage', async (_req, res) => {
+app.get('/api/usage', async (req, res) => {
   try {
-    const usage = await readUsage();
+    const usage = await usageStore.read(req.apiUser.uid);
     res.json(usageStatus(usage.webSearches));
   } catch {
-    jsonResponse(res, 500, 'USAGE_UNAVAILABLE', 'Could not read the local usage counter.');
+    jsonResponse(res, 503, 'USAGE_UNAVAILABLE', 'Search usage is temporarily unavailable.');
   }
 });
 
-app.get('/api/locations/search', async (req, res) => {
-  const query = clampText(req.query.q, 120);
+app.post('/api/locations/search', async (req, res) => {
+  const query = clampText(req.body?.query, 120);
   if (query.length < 2) {
     return jsonResponse(res, 400, 'LOCATION_QUERY_TOO_SHORT', 'Enter at least two characters to search for a place.');
   }
@@ -175,9 +221,9 @@ app.get('/api/locations/search', async (req, res) => {
   }
 });
 
-app.get('/api/locations/reverse', async (req, res) => {
-  const latitude = Number(req.query.lat);
-  const longitude = Number(req.query.lon);
+app.post('/api/locations/reverse', async (req, res) => {
+  const latitude = Number(req.body?.latitude);
+  const longitude = Number(req.body?.longitude);
   if (!Number.isFinite(latitude) || !Number.isFinite(longitude)
     || Math.abs(latitude) > 90 || Math.abs(longitude) > 180) {
     return jsonResponse(res, 400, 'INVALID_COORDINATES', 'The location coordinates are invalid.');
@@ -234,6 +280,7 @@ app.get('/api/currency/rate', async (req, res) => {
 });
 
 async function getOllamaModel() {
+  if (!ollamaBaseUrl) throw new Error('Hosted AI is not configured for this deployment.');
   let response;
   try {
     response = await fetch(new URL('/api/tags', ollamaBaseUrl), {
@@ -434,9 +481,9 @@ async function handleResourceSearch(req, res, categoryOverride) {
 
   let usage;
   try {
-    usage = await readUsage();
+    usage = await usageStore.read(req.apiUser.uid);
   } catch {
-    return jsonResponse(res, 500, 'USAGE_UNAVAILABLE', 'Could not read the local search usage counter.');
+    return jsonResponse(res, 503, 'USAGE_UNAVAILABLE', 'Search usage is temporarily unavailable. No web search was made.');
   }
 
   let answer = clampText(req.body?.localAnswer, 6000);
@@ -459,20 +506,18 @@ async function handleResourceSearch(req, res, categoryOverride) {
   }
 
   if (!requestWebSearch && localAiFailed) {
-    return jsonResponse(
-      res,
-      503,
-      'RESOURCE_GUIDANCE_UNAVAILABLE',
-      'A helpful starting point is temporarily unavailable. Try again or request current web sources.',
-      {
-        answer: '',
-        sources: [],
-        localAiFailed: true,
-        needsWebSearch: true,
-        searchProvider: '',
-        usage: usageStatus(usage.webSearches),
-      },
-    );
+    return res.json({
+      topic,
+      location,
+      category,
+      answer: getGeneralSearchGuidance(category),
+      sources: [],
+      fallbackUsed: false,
+      localAiFailed: true,
+      needsWebSearch: true,
+      searchProvider: 'general-guidance',
+      usage: usageStatus(usage.webSearches),
+    });
   }
 
   if (!requestWebSearch) {
@@ -506,41 +551,42 @@ async function handleResourceSearch(req, res, categoryOverride) {
       fallbackStatus,
     );
   }
-  const quotaDecision = evaluateWebSearchQuota({
-    used: usage.webSearches,
-    limit: freeSearchLimit,
-    acknowledgedWarning,
-  });
-  if (quotaDecision.status === 'disabled') {
-    return jsonResponse(res, 403, 'WEB_SEARCH_DISABLED', 'Current web searches are disabled until a monthly limit is configured.', fallbackStatus);
+  let reservation;
+  try {
+    reservation = await usageStore.reserve(
+      req.apiUser.uid,
+      freeSearchLimit,
+      acknowledgedWarning,
+      productionMode ? projectSearchLimit : null,
+    );
+  } catch {
+    return jsonResponse(res, 503, 'USAGE_UNAVAILABLE', 'Search usage is temporarily unavailable. No web search was made.', fallbackStatus);
   }
-  if (quotaDecision.status === 'limit') {
-    return jsonResponse(res, 429, 'FREE_SEARCH_LIMIT_REACHED', 'The free monthly web-search limit has been reached. No search was made.', fallbackStatus);
-  }
+  usage = reservation.usage;
+  if (sendQuotaGate(res, reservation.decision, { ...fallbackStatus, usage: usageStatus(usage.webSearches) }, true)) return;
 
-  if (quotaDecision.status === 'warning') {
-    return res.status(409).json({
-      error: {
-        code: 'FREE_SEARCH_WARNING',
-        message: `This lookup will use one of your last ${quotaDecision.remaining} free web searches this month. Continue?`,
-      },
-      ...fallbackStatus,
-      skipLocalAi: true,
-    });
-  }
-
-  let searchCounted = false;
+  let searchCounted = true;
   let sources = [];
   let fallbackUsed = false;
+  let fallbackSkippedByQuota = false;
   try {
     const queries = buildResourceSearchQueries(category, topic, location);
     sources = await searchWeb(queries.primary);
-    await recordWebSearch(usage);
-    searchCounted = true;
     if (sources.length === 0) {
-      const governmentSources = await searchWeb(queries.governmentFallback);
-      sources = governmentSources.filter((source) => source.isGovernmentSource);
-      fallbackUsed = true;
+      const fallbackReservation = await usageStore.reserve(
+        req.apiUser.uid,
+        freeSearchLimit,
+        true,
+        productionMode ? projectSearchLimit : null,
+      );
+      usage = fallbackReservation.usage;
+      if (fallbackReservation.decision.status === 'allow') {
+        const governmentSources = await searchWeb(queries.governmentFallback);
+        sources = governmentSources.filter((source) => source.isGovernmentSource);
+        fallbackUsed = true;
+      } else {
+        fallbackSkippedByQuota = ['limit', 'project-limit'].includes(fallbackReservation.decision.status);
+      }
     }
     sources = prioritizeOfficialSources(sources);
     sources = sources.map((source, index) => ({ ...source, id: index + 1 }));
@@ -551,6 +597,7 @@ async function handleResourceSearch(req, res, categoryOverride) {
       answer: localAiFailed ? 'Here are current sources you can review. Verify important details with the original source.' : answer,
       sources,
       fallbackUsed,
+      fallbackSkippedByQuota,
       fallbackLabel: fallbackUsed ? queries.fallbackLabel : '',
       localAiFailed,
       needsWebSearch: true,
@@ -562,7 +609,8 @@ async function handleResourceSearch(req, res, categoryOverride) {
     const code = error.code || 'WEB_SEARCH_FAILED';
     const status = code === 'WEB_SEARCH_NOT_CONFIGURED' ? 503
       : code === 'WEB_SEARCH_LIMIT_REACHED' ? 429
-        : code === 'USAGE_SAVE_FAILED' ? 500 : 502;
+        : code === 'USAGE_SAVE_FAILED' ? 500
+          : code === 'USAGE_UNAVAILABLE' ? 503 : 502;
     const message = code === 'WEB_SEARCH_NOT_CONFIGURED'
       ? 'Current web sources are not configured yet.'
       : code === 'USAGE_SAVE_FAILED'
@@ -574,6 +622,7 @@ async function handleResourceSearch(req, res, categoryOverride) {
       answer: localAiFailed ? '' : answer,
       sources,
       fallbackUsed,
+      fallbackSkippedByQuota,
       localAiFailed,
       needsWebSearch: true,
       searchProvider: localAiFailed ? 'brave-fallback' : 'ollama',
@@ -592,18 +641,20 @@ app.post('/api/guide', async (req, res) => {
   const requestWebSearch = req.body?.requestWebSearch === true;
   const acknowledgedWarning = req.body?.acknowledgedWarning === true;
   const reuseLocalPlan = requestWebSearch && req.body?.skipLocalAi === true;
+  if (typeof req.body?.question === 'string' && req.body.question.trim().length > 1200) {
+    return jsonResponse(res, 400, 'QUESTION_TOO_LONG', 'Keep the question under 1,200 characters.');
+  }
   if (!question) return jsonResponse(res, 400, 'QUESTION_REQUIRED', 'Write a question before sending it.');
-  if (question.length > 1200) return jsonResponse(res, 400, 'QUESTION_TOO_LONG', 'Keep the question under 1,200 characters.');
 
   let usage;
   try {
-    usage = await readUsage();
-  } catch (error) {
+    usage = await usageStore.read(req.apiUser.uid);
+  } catch {
     return jsonResponse(
       res,
-      500,
+      503,
       'USAGE_UNAVAILABLE',
-      error.message,
+      'Search usage is temporarily unavailable. No web search was made.',
     );
   }
 
@@ -629,19 +680,14 @@ app.post('/api/guide', async (req, res) => {
   }
 
   if (localAiFailed && !requestWebSearch) {
-    return jsonResponse(
-      res,
-      503,
-      'LOCAL_AI_UNAVAILABLE',
-      'A helpful response is temporarily unavailable. Try again or request current web sources.',
-      {
-        answer: '',
-        sources: [],
-        localAiFailed: true,
-        needsWebSearch: true,
-        usage: usageStatus(usage.webSearches),
-      },
-    );
+    return res.json({
+      answer: getGeneralSearchGuidance('settling-in guide'),
+      sources: [],
+      localAiFailed: true,
+      needsWebSearch: true,
+      searchProvider: 'general-guidance',
+      usage: usageStatus(usage.webSearches),
+    });
   }
 
   if (!requestWebSearch) {
@@ -671,39 +717,31 @@ app.post('/api/guide', async (req, res) => {
       fallbackStatus,
     );
   }
-  const quotaDecision = evaluateWebSearchQuota({
-    used: usage.webSearches,
-    limit: freeSearchLimit,
-    acknowledgedWarning,
-  });
-  if (quotaDecision.status === 'disabled') {
-    return jsonResponse(res, 403, 'WEB_SEARCH_DISABLED', 'Current web searches are disabled until a monthly limit is configured.', fallbackStatus);
+  let reservation;
+  try {
+    reservation = await usageStore.reserve(
+      req.apiUser.uid,
+      freeSearchLimit,
+      acknowledgedWarning,
+      productionMode ? projectSearchLimit : null,
+    );
+  } catch {
+    return jsonResponse(res, 503, 'USAGE_UNAVAILABLE', 'Search usage is temporarily unavailable. No web search was made.', fallbackStatus);
   }
-  if (quotaDecision.status === 'limit') {
-    return jsonResponse(res, 429, 'FREE_SEARCH_LIMIT_REACHED', 'The free monthly web-search limit has been reached. No search was made.', fallbackStatus);
-  }
-  if (quotaDecision.status === 'warning') {
-    return res.status(409).json({
-      error: {
-        code: 'FREE_SEARCH_WARNING',
-        message: `This lookup will use one of your last ${quotaDecision.remaining} free web searches this month. Continue?`,
-      },
-      ...fallbackStatus,
-      skipLocalAi: true,
-    });
-  }
+  usage = reservation.usage;
+  if (sendQuotaGate(res, reservation.decision, { ...fallbackStatus, usage: usageStatus(usage.webSearches) })) return;
 
   let sources = [];
   try {
     const searchQuery = `${question} ${origin ? `from ${origin}` : ''} ${destination ? `in ${destination}` : ''} official local government public agencies and trusted community resources`;
     sources = await searchWeb(searchQuery.slice(0, 500));
-    await recordWebSearch(usage);
   } catch (error) {
     console.error('Brave guide fallback failed:', error.message);
     const code = error.code || 'WEB_SEARCH_FAILED';
     const status = code === 'WEB_SEARCH_NOT_CONFIGURED' ? 503
       : code === 'WEB_SEARCH_LIMIT_REACHED' ? 429
-        : code === 'USAGE_SAVE_FAILED' ? 500 : 502;
+        : code === 'USAGE_SAVE_FAILED' ? 500
+          : code === 'USAGE_UNAVAILABLE' ? 503 : 502;
     return jsonResponse(res, status, code, code === 'USAGE_SAVE_FAILED'
       ? error.message
       : 'The web lookup did not complete. Try again or open a source directly.', {
@@ -744,6 +782,6 @@ app.post('/api/guide', async (req, res) => {
   });
 });
 
-app.listen(port, '127.0.0.1', () => {
-  console.log(`SettleUp local API listening at http://127.0.0.1:${port}`);
+app.listen(port, host, () => {
+  console.log(`SettleUp API listening on ${host}:${port}`);
 });

@@ -1,0 +1,6 @@
+.git
+.env*
+.settleup-data
+dist
+node_modules
+tests

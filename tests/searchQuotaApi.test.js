@@ -46,10 +46,16 @@ test('guide endpoint returns quota warning and limit without changing stored usa
     cwd: projectRoot,
     env: {
       ...process.env,
+      NODE_ENV: 'test',
+      K_SERVICE: '',
+      API_AUTH_MODE: 'local',
+      PORT: '',
       API_PORT: String(port),
       FREE_MONTHLY_SEARCH_LIMIT: '20',
       BRAVE_SEARCH_API_KEY: 'test-key-not-used',
+      OLLAMA_BASE_URL: 'http://127.0.0.1:1',
       SETTLEUP_USAGE_FILE: usageFile,
+      API_AUTH_MODE: 'local',
     },
     stdio: ['ignore', 'ignore', 'pipe'],
   });
@@ -76,6 +82,32 @@ test('guide endpoint returns quota warning and limit without changing stored usa
     await writeFile(usageFile, JSON.stringify({ month, webSearches: 15 }), 'utf8');
     await waitForApi(child, url, () => serverError);
 
+    const healthResponse = await fetch(`${url}/api/health`);
+    assert.deepEqual(await healthResponse.json(), { ok: true });
+    assert.equal(healthResponse.headers.get('cache-control'), 'no-store');
+
+    const locationResponse = await fetch(`${url}/api/locations/search`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query: 'a' }),
+    });
+    assert.equal(locationResponse.status, 400);
+    assert.equal(locationResponse.headers.get('cache-control'), 'no-store');
+
+    const generalGuidanceResponse = await fetch(`${url}/api/guide`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        question: 'How do I get settled?',
+        destination: 'Omaha, NE',
+      }),
+    });
+    const generalGuidance = await generalGuidanceResponse.json();
+    assert.equal(generalGuidanceResponse.status, 200);
+    assert.equal(generalGuidance.localAiFailed, true);
+    assert.equal(generalGuidance.searchProvider, 'general-guidance');
+    assert.match(generalGuidance.answer, /general guidance/i);
+
     const warningResponse = await requestGuide();
     const warningData = await warningResponse.json();
     assert.equal(warningResponse.status, 409);
@@ -88,7 +120,7 @@ test('guide endpoint returns quota warning and limit without changing stored usa
     const limitData = await limitResponse.json();
     assert.equal(limitResponse.status, 429);
     assert.equal(limitData.error.code, 'FREE_SEARCH_LIMIT_REACHED');
-    assert.match(limitData.error.message, /No search was made/);
+    assert.match(limitData.error.message, /No additional search was made/);
     assert.deepEqual(JSON.parse(await readFile(usageFile, 'utf8')), { month, webSearches: 20 });
   } finally {
     if (child.exitCode === null) {

@@ -40,6 +40,7 @@ import {
 import { Map as MapLibreMap, Marker, NavigationControl, setWorkerUrl } from 'maplibre-gl';
 import { updateProfile } from 'firebase/auth';
 import { capitalizeName } from './nameFormatting.js';
+import { apiFetch } from './api.js';
 import InstallAppButton from './InstallAppButton.jsx';
 import {
   createChecklistStorageKey,
@@ -490,7 +491,7 @@ function App({ user, onSignOut }) {
 
   useEffect(() => {
     let active = true;
-    fetch('/api/usage')
+    apiFetch('/api/usage')
       .then(async (response) => {
         const data = await response.json();
         if (!response.ok) throw new Error(data.error?.message || 'Usage information is unavailable.');
@@ -500,7 +501,7 @@ function App({ user, onSignOut }) {
         if (active) setUsage(data);
       })
       .catch(() => {
-        if (active) setPrivacyNotice('Usage information is unavailable until the local API starts.');
+        if (active) setPrivacyNotice('Search usage could not be verified. Try again later.');
       });
     return () => { active = false; };
   }, []);
@@ -596,9 +597,14 @@ function App({ user, onSignOut }) {
     setLocationMessage('Looking up the place you clicked…');
 
     try {
-      const response = await fetch(
-        `/api/locations/reverse?lat=${latitude.toFixed(3)}&lon=${longitude.toFixed(3)}`,
-        { signal: controller.signal },
+      const response = await apiFetch(
+        '/api/locations/reverse',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ latitude: Number(latitude.toFixed(3)), longitude: Number(longitude.toFixed(3)) }),
+          signal: controller.signal,
+        },
       );
       const data = await response.json();
       if (!response.ok) throw new Error(data.error?.message || 'Place lookup failed.');
@@ -644,8 +650,16 @@ function App({ user, onSignOut }) {
         setCurrentPosition(coordinates);
         if (startTracking) setTracking(true);
         try {
-          const response = await fetch(
-            `/api/locations/reverse?lat=${coordinates.latitude.toFixed(3)}&lon=${coordinates.longitude.toFixed(3)}`,
+          const response = await apiFetch(
+            '/api/locations/reverse',
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                latitude: Number(coordinates.latitude.toFixed(3)),
+                longitude: Number(coordinates.longitude.toFixed(3)),
+              }),
+            },
           );
           const data = await response.json();
           if (!response.ok) throw new Error(data.error?.message || 'Place name lookup failed.');
@@ -680,7 +694,7 @@ function App({ user, onSignOut }) {
   } = {}) {
     setIsSending(true);
     try {
-      const response = await fetch('/api/guide', {
+      const response = await apiFetch('/api/guide', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1323,7 +1337,7 @@ function CurrencyConverter({
       try {
         const params = new URLSearchParams({ from: fromCurrency, to: toCurrency });
         if (refreshKey > 0) params.set('refresh', 'true');
-        const response = await fetch(`/api/currency/rate?${params}`, { signal: controller.signal });
+        const response = await apiFetch(`/api/currency/rate?${params}`, { signal: controller.signal });
         const data = await response.json();
         if (!response.ok) throw new Error(data.error?.message || 'The currency rate is unavailable.');
         if (!Number.isFinite(data.rate) || data.rate <= 0) throw new Error('The currency service returned an invalid rate.');
@@ -1464,7 +1478,10 @@ function LocationPicker({
       setSearching(true);
       setError('');
       try {
-        const response = await fetch(`/api/locations/search?q=${encodeURIComponent(searchTerm)}`, {
+        const response = await apiFetch('/api/locations/search', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ query: searchTerm }),
           signal: controller.signal,
         });
         const data = await response.json();
@@ -1825,7 +1842,7 @@ function ResourceSearch({ category, topic, location, usage, setUsage, buttonLabe
       setWebSearchRequested(false);
     }
     try {
-      const response = await fetch('/api/resources/search', {
+      const response = await apiFetch('/api/resources/search', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
@@ -1879,7 +1896,9 @@ function ResourceSearch({ category, topic, location, usage, setUsage, buttonLabe
 
       const sources = Array.isArray(data.sources) ? data.sources : [];
       if (sources.length === 0 && data.searchProvider !== 'ollama') {
-        setError(data.fallbackUsed
+        setError(data.fallbackSkippedByQuota
+          ? 'No matching sources were found. The official-source follow-up was skipped because a monthly search safety limit was reached.'
+          : data.fallbackUsed
           ? `No direct matches were found. We also checked ${data.fallbackLabel || 'government sources'} but found no matching pages. Try a broader search.`
           : 'No matching sources were found. Try a broader search.');
       }
@@ -1894,10 +1913,10 @@ function ResourceSearch({ category, topic, location, usage, setUsage, buttonLabe
   }
 
   const privacyNote = category === 'housing'
-    ? 'The search shares the selected location, bedroom count, and chosen home features. Income and household size are not sent.'
+    ? 'Choosing Find current sources sends the selected location, bedroom count, and chosen home features to Brave Search. Income and household size are not sent.'
     : category === 'jobs'
-      ? 'The search shares the job role and selected location. Employer, income, and account details are not sent.'
-      : 'The search shares only a general topic and selected location; no personal details are included.';
+      ? 'Choosing Find current sources sends the job role and selected location to Brave Search. Employer, income, and account details are not sent.'
+      : 'Choosing Find current sources sends only a general topic and selected location to Brave Search; no personal details are included.';
 
   return (
     <div className="in-app-resource-search">
@@ -2281,7 +2300,7 @@ function LearningPage({ location, moveStatus, usage, setUsage, onFreeSearchLimit
       setWebSearchRequested(false);
     }
     try {
-      const response = await fetch('/api/resources/search', {
+      const response = await apiFetch('/api/resources/search', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -2334,7 +2353,9 @@ function LearningPage({ location, moveStatus, usage, setUsage, onFreeSearchLimit
       }
 
       if (!data.sources?.length && data.searchProvider !== 'ollama') {
-        setSearchError(data.fallbackUsed
+        setSearchError(data.fallbackSkippedByQuota
+          ? 'No matching sources were found. The official-source follow-up was skipped because a monthly search safety limit was reached.'
+          : data.fallbackUsed
           ? `No direct matches were found. We also checked ${data.fallbackLabel || 'government sources'} but found no matching pages. Try a broader topic.`
           : 'No matching sources were found. Try a broader topic.');
       }
@@ -2387,7 +2408,7 @@ function LearningPage({ location, moveStatus, usage, setUsage, onFreeSearchLimit
       <section className="planner-card learning-custom-search">
         <span className="section-kicker">LOOK UP SOMETHING ELSE</span>
         <h2>What would you like to know about this place?</h2>
-        <p className="planner-copy">Search a topic about {location.label} and read the results here without leaving SettleUp.</p>
+        <p className="planner-copy">Start with general guidance. If you request current sources, only your topic and selected location are sent to Brave Search; account details and saved chat are not included.</p>
         <form className="learning-custom-search-row" onSubmit={submitTopicSearch}>
           <label className="search-field"><Search size={16} /><input maxLength={180} value={topicQuery} onChange={(event) => {
             setTopicQuery(event.target.value);
@@ -2585,9 +2606,9 @@ function AssistantPage({ onOpenChat, firstName }) {
       <div className="assistant-intro-card">
         <div className="assistant-large-icon"><Sparkles size={24} /></div>
         <div>
-          <span className="section-kicker">LOCAL AI GUIDE</span>
+          <span className="section-kicker">GENERAL GUIDANCE</span>
           <h2>What’s on your mind, {firstName}?</h2>
-          <p>Start with general guidance on this computer. When you want more specific or current details, request a web lookup; only then is your question and selected location sent to web search. Searches use a shared monthly allowance.</p>
+          <p>Hosted AI is not enabled yet. SettleUp handles your question to provide general guidance and does not save it or send it to an AI model. Choosing Find current sources sends the question and selected location to Brave Search; account details and saved chat are not sent. Search requests count toward your monthly limits.</p>
           <button className="primary-button" onClick={onOpenChat}>Start a conversation <ArrowRight size={16} /></button>
         </div>
       </div>

@@ -16,6 +16,7 @@
     "dotenv": "^17.2.3",
     "express": "^5.3.0",
     "firebase": "^13.4.0",
+    "firebase-admin": "^14.5.1",
     "lucide-react": "^0.468.0",
     "maplibre-gl": "^6.19.0",
     "react": "^19.1.0",
@@ -30,5 +31,9 @@
   },
   "allowScripts": {
     "esbuild@0.25.12": true
+  },
+  "overrides": {
+    "@grpc/grpc-js": "1.14.7",
+    "websocket-driver": "0.8.3"
   }
 }

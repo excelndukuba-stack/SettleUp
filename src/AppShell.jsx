@@ -1,9 +1,39 @@
-import { useEffect, useState } from 'react';
+import { Component, lazy, Suspense, useEffect, useState } from 'react';
 import { HashRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { onAuthStateChanged, signOut } from 'firebase/auth';
-import DashboardApp from './App.jsx';
 import { AboutPage, AuthPage, LandingPage } from './PublicPages.jsx';
 import { auth } from './firebase.js';
+
+const DashboardApp = lazy(() => import('./App.jsx'));
+
+class DashboardErrorBoundary extends Component {
+  state = { hasError: false };
+
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+
+  componentDidCatch(error) {
+    console.error('SettleUp could not load the dashboard.', error);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <main className="public-error-wrap">
+          <section className="public-error-card" role="alert">
+            <h1>We couldn’t open your SettleUp workspace.</h1>
+            <p>Your saved plans remain in this browser. Reload the page and try again.</p>
+            <button type="button" className="public-button public-button-primary" onClick={() => window.location.reload()}>
+              Reload SettleUp
+            </button>
+          </section>
+        </main>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 function LoadingPage() {
   return <main className="public-loading" role="status">Loading your SettleUp account…</main>;
@@ -50,7 +80,11 @@ function AppRoutes() {
         element={authLoading
           ? <LoadingPage />
           : user
-            ? <DashboardApp user={user} onSignOut={handleSignOut} />
+            ? <Suspense fallback={<LoadingPage />}>
+                <DashboardErrorBoundary>
+                  <DashboardApp user={user} onSignOut={handleSignOut} />
+                </DashboardErrorBoundary>
+              </Suspense>
             : <Navigate to="/login" replace state={{ from: '/app' }} />}
       />
       <Route path="*" element={<Navigate to="/" replace />} />

@@ -28,10 +28,15 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,svg,png,woff2}'],
+        globIgnores: ['**/maplibre-gl-*.js', '**/maplibre-gl-*.css'],
         navigateFallbackDenylist: [/^\/api\//],
       },
     }),
   ],
+  build: {
+    // MapLibre is intentionally deferred until the map is mounted.
+    chunkSizeWarningLimit: 1200,
+  },
   server: {
     host: '127.0.0.1',
     proxy: {

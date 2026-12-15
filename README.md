@@ -27,7 +27,7 @@ The [GitHub Pages workflow](.github/workflows/pages.yml) publishes a public fron
 
 ## Install SettleUp
 
-The HTTPS preview can be installed from the browser using **Install app** or the browser's **Add to Home Screen** option. On iPhone or iPad, use Safari's **Share → Add to Home Screen**. The PWA caches only its static app files for quicker launch and automatic updates; sign-in, AI, search, and other live tools still require an internet connection and a hosted backend. No AI model is downloaded to the device.
+The HTTPS preview can be installed from the browser using **Install app** or the browser's **Add to Home Screen** option. On iPhone or iPad, use Safari's **Share → Add to Home Screen**. The PWA caches its core static app files for quicker launch and automatic updates; the map renderer is loaded only when the map is opened and is not included in the offline cache. Sign-in, AI, search, maps, and other live tools require an internet connection and a hosted backend where applicable. No AI model is downloaded to the device.
 
 ## User feedback
 

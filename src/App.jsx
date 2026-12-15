@@ -38,7 +38,6 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { Map as MapLibreMap, Marker, NavigationControl, setWorkerUrl } from 'maplibre-gl';
 import { updateProfile } from 'firebase/auth';
 import { capitalizeName } from './nameFormatting.js';
 import { apiFetch } from './api.js';
@@ -52,11 +51,6 @@ import {
   toggleChecklistStep,
 } from './checklistStorage.js';
 import { createMovePlannerStorageKey } from './movePlanner.js';
-import mapWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
-import 'maplibre-gl/dist/maplibre-gl.css';
-
-setWorkerUrl(mapWorkerUrl);
-
 const ACTIVITY_STORAGE_KEY = 'settleup.saved-activity';
 const THEME_STORAGE_KEY = 'settleup.theme';
 const TOUR_STORAGE_KEY = 'settleup.tour.completed';
@@ -673,7 +667,7 @@ function App({ user, onSignOut }) {
         ? 'Your device could not determine a location. Try searching for a city instead.'
         : error.code === 3
           ? 'Location lookup timed out. Try again when you have a clearer signal.'
-          : error.message || 'Location could not be read.';
+          : 'Location could not be read. Try searching for a city instead.';
     setLocationMessage(message);
     setTracking(false);
   }
@@ -1741,12 +1735,25 @@ function LocationMap({ location, currentPosition, provider, apiKey, onMapClick }
   return <OpenFreeMapView location={location} currentPosition={currentPosition} onMapClick={onMapClick} />;
 }
 
+function MapErrorNotice({ message, onRetry }) {
+  return (
+    <div className="map-error" role="alert">
+      <span>{message}</span>
+      <button type="button" className="secondary-button" onClick={onRetry}>Try again</button>
+    </div>
+  );
+}
+
 function OpenFreeMapView({ location, currentPosition, onMapClick }) {
   const containerRef = useRef(null);
   const mapRef = useRef(null);
   const markerRef = useRef(null);
   const onMapClickRef = useRef(onMapClick);
+  const locationRef = useRef({ location, currentPosition });
   const [mapError, setMapError] = useState('');
+  const [retryCount, setRetryCount] = useState(0);
+
+  locationRef.current = { location, currentPosition };
 
   useEffect(() => {
     onMapClickRef.current = onMapClick;
@@ -1754,37 +1761,63 @@ function OpenFreeMapView({ location, currentPosition, onMapClick }) {
 
   useEffect(() => {
     if (!containerRef.current) return undefined;
-    const map = new MapLibreMap({
-      container: containerRef.current,
-      style: 'https://tiles.openfreemap.org/styles/liberty',
-      center: location.center,
-      zoom: 11,
-      attributionControl: true,
+    let cancelled = false;
+    let map;
+    let marker;
+    let onError;
+    let handleClick;
+    setMapError('');
+
+    Promise.all([
+      import('maplibre-gl'),
+      import('maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url'),
+      import('maplibre-gl/dist/maplibre-gl.css'),
+    ]).then(([maplibre, worker]) => {
+      if (cancelled || !containerRef.current) return;
+      maplibre.setWorkerUrl(worker.default);
+      const { location: currentLocation, currentPosition: currentDevicePosition } = locationRef.current;
+      const center = currentDevicePosition
+        ? [currentDevicePosition.longitude, currentDevicePosition.latitude]
+        : currentLocation.center;
+      map = new maplibre.Map({
+        container: containerRef.current,
+        style: 'https://tiles.openfreemap.org/styles/liberty',
+        center,
+        zoom: currentDevicePosition ? 13 : 11,
+        attributionControl: true,
+      });
+      marker = new maplibre.Marker({ color: '#2868ee' })
+        .setLngLat(center)
+        .addTo(map);
+      onError = (event) => {
+        if (event.error) setMapError('Map tiles could not be loaded. Check your connection and try again.');
+      };
+      handleClick = (event) => {
+        onMapClickRef.current(event.lngLat.lng, event.lngLat.lat);
+      };
+      map.addControl(new maplibre.NavigationControl(), 'top-right');
+      map.on('error', onError);
+      map.on('click', handleClick);
+      map.on('load', () => setMapError(''));
+      mapRef.current = map;
+      markerRef.current = marker;
+    }).catch((error) => {
+      if (!cancelled) {
+        console.error('OpenFreeMap could not be initialized.', error);
+        setMapError('The map could not load. Check your connection and try again.');
+      }
     });
-    const marker = new Marker({ color: '#2868ee' })
-      .setLngLat(location.center)
-      .addTo(map);
-    const onError = (event) => {
-      if (event.error) setMapError('Map tiles could not be loaded. Check your connection and try again.');
-    };
-    const handleClick = (event) => {
-      onMapClickRef.current(event.lngLat.lng, event.lngLat.lat);
-    };
-    map.addControl(new NavigationControl(), 'top-right');
-    map.on('error', onError);
-    map.on('click', handleClick);
-    map.on('load', () => setMapError(''));
-    mapRef.current = map;
-    markerRef.current = marker;
 
     return () => {
+      cancelled = true;
+      if (!map) return;
       map.off('error', onError);
       map.off('click', handleClick);
       map.remove();
       mapRef.current = null;
       markerRef.current = null;
     };
-  }, []);
+  }, [retryCount]);
 
   useEffect(() => {
     if (!mapRef.current || !markerRef.current) return;
@@ -1802,7 +1835,7 @@ function OpenFreeMapView({ location, currentPosition, onMapClick }) {
   return (
     <div className="map-frame">
       <div className="map-canvas" ref={containerRef} aria-label={`Map centered on ${location.label}`} />
-      {mapError && <div className="map-error" role="status">{mapError}</div>}
+      {mapError && <MapErrorNotice message={mapError} onRetry={() => setRetryCount((count) => count + 1)} />}
     </div>
   );
 }
@@ -1814,6 +1847,7 @@ function GoogleMapView({ location, currentPosition, apiKey, onMapClick }) {
   const clickListenerRef = useRef(null);
   const onMapClickRef = useRef(onMapClick);
   const [mapError, setMapError] = useState('');
+  const [retryCount, setRetryCount] = useState(0);
 
   useEffect(() => {
     onMapClickRef.current = onMapClick;
@@ -1821,6 +1855,7 @@ function GoogleMapView({ location, currentPosition, apiKey, onMapClick }) {
 
   useEffect(() => {
     let cancelled = false;
+    setMapError('');
     loadGoogleMaps(apiKey)
       .then((maps) => {
         if (cancelled || !containerRef.current) return;
@@ -1843,7 +1878,10 @@ function GoogleMapView({ location, currentPosition, apiKey, onMapClick }) {
         markerRef.current = marker;
       })
       .catch((error) => {
-        if (!cancelled) setMapError(error.message);
+        if (!cancelled) {
+          console.error('Google Maps could not be initialized.', error);
+          setMapError('The Google map is unavailable. Check your connection or map setup, then try again.');
+        }
       });
 
     return () => {
@@ -1854,7 +1892,7 @@ function GoogleMapView({ location, currentPosition, apiKey, onMapClick }) {
       markerRef.current = null;
       mapRef.current = null;
     };
-  }, [apiKey]);
+  }, [apiKey, retryCount]);
 
   useEffect(() => {
     if (!mapRef.current || !markerRef.current) return;
@@ -1869,7 +1907,7 @@ function GoogleMapView({ location, currentPosition, apiKey, onMapClick }) {
   return (
     <div className="map-frame">
       <div className="map-canvas" ref={containerRef} aria-label={`Google map centered on ${location.label}`} />
-      {mapError && <div className="map-error" role="status">{mapError}</div>}
+      {mapError && <MapErrorNotice message={mapError} onRetry={() => setRetryCount((count) => count + 1)} />}
     </div>
   );
 }

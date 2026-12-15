@@ -45,6 +45,7 @@ import InstallAppButton from './InstallAppButton.jsx';
 import MovePlanner from './MovePlanner.jsx';
 import { DEFAULT_INTERFACE_PREFERENCES, readInterfacePreferences } from './interfacePreferences.js';
 import { SUPPORTED_LOCALES, translate } from './locale.js';
+import { shouldRecenterMap } from './mapViewport.js';
 import {
   createChecklistStorageKey,
   readChecklistProgress,
@@ -1748,6 +1749,7 @@ function OpenFreeMapView({ location, currentPosition, onMapClick }) {
   const containerRef = useRef(null);
   const mapRef = useRef(null);
   const markerRef = useRef(null);
+  const cameraCenterRef = useRef(null);
   const onMapClickRef = useRef(onMapClick);
   const locationRef = useRef({ location, currentPosition });
   const [mapError, setMapError] = useState('');
@@ -1779,6 +1781,7 @@ function OpenFreeMapView({ location, currentPosition, onMapClick }) {
       const center = currentDevicePosition
         ? [currentDevicePosition.longitude, currentDevicePosition.latitude]
         : currentLocation.center;
+      cameraCenterRef.current = center;
       map = new maplibre.Map({
         container: containerRef.current,
         style: 'https://tiles.openfreemap.org/styles/liberty',
@@ -1816,6 +1819,7 @@ function OpenFreeMapView({ location, currentPosition, onMapClick }) {
       map.remove();
       mapRef.current = null;
       markerRef.current = null;
+      cameraCenterRef.current = null;
     };
   }, [retryCount]);
 
@@ -1825,11 +1829,15 @@ function OpenFreeMapView({ location, currentPosition, onMapClick }) {
       ? [currentPosition.longitude, currentPosition.latitude]
       : location.center;
     markerRef.current.setLngLat(center);
-    mapRef.current.flyTo({
-      center,
-      zoom: currentPosition ? 13 : 11,
-      essential: true,
-    });
+    if (shouldRecenterMap(cameraCenterRef.current, center)) {
+      cameraCenterRef.current = center;
+      mapRef.current.flyTo({
+        center,
+        zoom: currentPosition ? 13 : 11,
+        duration: 500,
+        essential: true,
+      });
+    }
   }, [location.center, currentPosition?.longitude, currentPosition?.latitude]);
 
   return (
@@ -1844,10 +1852,14 @@ function GoogleMapView({ location, currentPosition, apiKey, onMapClick }) {
   const containerRef = useRef(null);
   const mapRef = useRef(null);
   const markerRef = useRef(null);
+  const cameraCenterRef = useRef(null);
   const clickListenerRef = useRef(null);
   const onMapClickRef = useRef(onMapClick);
+  const locationRef = useRef({ location, currentPosition });
   const [mapError, setMapError] = useState('');
   const [retryCount, setRetryCount] = useState(0);
+
+  locationRef.current = { location, currentPosition };
 
   useEffect(() => {
     onMapClickRef.current = onMapClick;
@@ -1859,18 +1871,23 @@ function GoogleMapView({ location, currentPosition, apiKey, onMapClick }) {
     loadGoogleMaps(apiKey)
       .then((maps) => {
         if (cancelled || !containerRef.current) return;
+        const { location: currentLocation, currentPosition: currentDevicePosition } = locationRef.current;
+        const center = currentDevicePosition
+          ? { lat: currentDevicePosition.latitude, lng: currentDevicePosition.longitude }
+          : { lat: currentLocation.center[1], lng: currentLocation.center[0] };
         const map = new maps.Map(containerRef.current, {
-          center: location.center,
-          zoom: 11,
+          center,
+          zoom: currentDevicePosition ? 13 : 11,
           mapTypeControl: true,
           streetViewControl: false,
           fullscreenControl: true,
         });
         const marker = new maps.Marker({
           map,
-          position: location.center,
-          title: location.label,
+          position: center,
+          title: currentLocation.label,
         });
+        cameraCenterRef.current = [center.lng, center.lat];
         clickListenerRef.current = map.addListener('click', (event) => {
           if (event.latLng) onMapClickRef.current(event.latLng.lng(), event.latLng.lat());
         });
@@ -1891,6 +1908,7 @@ function GoogleMapView({ location, currentPosition, apiKey, onMapClick }) {
       if (markerRef.current) markerRef.current.setMap(null);
       markerRef.current = null;
       mapRef.current = null;
+      cameraCenterRef.current = null;
     };
   }, [apiKey, retryCount]);
 
@@ -1900,8 +1918,12 @@ function GoogleMapView({ location, currentPosition, apiKey, onMapClick }) {
       ? { lat: currentPosition.latitude, lng: currentPosition.longitude }
       : { lat: location.center[1], lng: location.center[0] };
     markerRef.current.setPosition(center);
-    mapRef.current.panTo(center);
-    mapRef.current.setZoom(currentPosition ? 13 : 11);
+    const nextCenter = [center.lng, center.lat];
+    if (shouldRecenterMap(cameraCenterRef.current, nextCenter)) {
+      cameraCenterRef.current = nextCenter;
+      mapRef.current.panTo(center);
+      mapRef.current.setZoom(currentPosition ? 13 : 11);
+    }
   }, [location.center, currentPosition?.longitude, currentPosition?.latitude]);
 
   return (

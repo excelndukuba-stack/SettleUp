@@ -363,6 +363,7 @@ h1, h2, h3, p { margin-top: 0; }
 .map-click-hint svg { color: #4779df; }
 .map-frame { position: relative; height: min(54vh, 500px); min-height: 320px; overflow: hidden; background: #edf1f7; border: 1px solid #e3e8f0; border-radius: 11px; }
 .map-canvas { position: absolute; inset: 0; }
+.map-canvas.maplibregl-map { position: absolute; inset: 0; width: auto; height: auto; }
 .map-error { position: absolute; top: 12px; right: 12px; left: 12px; z-index: 2; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; color: #8a4c4c; background: #fff5f5; border: 1px solid #f0d7d7; border-radius: 7px; font-size: 10px; line-height: 1.5; }
 .map-error .secondary-button { flex: 0 0 auto; min-height: 30px; padding: 5px 9px; font-size: 9px; }
 .map-privacy-note { margin-top: 13px; }
@@ -533,7 +534,9 @@ h1, h2, h3, p { margin-top: 0; }
   border-color: #35445a;
 }
 .app-shell[data-theme='dark'] .theme-options button.selected,
-.app-shell[data-theme='dark'] .choice-group button.selected {
+.app-shell[data-theme='dark'] .choice-group button.selected,
+.app-shell[data-theme='dark'] .move-status-choice button.selected,
+.app-shell[data-theme='dark'] .map-provider-switch button.selected {
   color: #b6ccff;
   background: #263d63;
   border-color: #49699d;

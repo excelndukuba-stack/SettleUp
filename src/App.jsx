@@ -7,6 +7,7 @@ import {
   BookOpen,
   BriefcaseBusiness,
   Building2,
+  CalendarDays,
   Check,
   CircleHelp,
   Compass,
@@ -42,11 +43,15 @@ import { updateProfile } from 'firebase/auth';
 import { capitalizeName } from './nameFormatting.js';
 import { apiFetch } from './api.js';
 import InstallAppButton from './InstallAppButton.jsx';
+import MovePlanner from './MovePlanner.jsx';
+import { DEFAULT_INTERFACE_PREFERENCES, readInterfacePreferences } from './interfacePreferences.js';
+import { SUPPORTED_LOCALES, translate } from './locale.js';
 import {
   createChecklistStorageKey,
   readChecklistProgress,
   toggleChecklistStep,
 } from './checklistStorage.js';
+import { createMovePlannerStorageKey } from './movePlanner.js';
 import mapWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import 'maplibre-gl/dist/maplibre-gl.css';
 
@@ -55,6 +60,7 @@ setWorkerUrl(mapWorkerUrl);
 const ACTIVITY_STORAGE_KEY = 'settleup.saved-activity';
 const THEME_STORAGE_KEY = 'settleup.theme';
 const TOUR_STORAGE_KEY = 'settleup.tour.completed';
+const INTERFACE_PREFERENCES_KEY = 'settleup.interface-preferences';
 const googleMapsApiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY?.trim() || '';
 let googleMapsLoadPromise;
 
@@ -208,14 +214,15 @@ function StarterPlan({
 }
 
 const navigation = [
-  { id: 'overview', label: 'Overview', icon: Home },
-  { id: 'checklist', label: 'Move checklist', icon: Check },
-  { id: 'housing', label: 'Housing', icon: Building2 },
-  { id: 'work', label: 'Work & income', icon: BriefcaseBusiness },
-  { id: 'learning', label: 'Learning', icon: GraduationCap },
-  { id: 'community', label: 'Local essentials', icon: Compass },
-  { id: 'map', label: 'Map & location', icon: Map },
-  { id: 'assistant', label: 'SettleUp guide', icon: MessageCircle },
+  { id: 'overview', labelKey: 'nav.overview', icon: Home },
+  { id: 'checklist', labelKey: 'nav.checklist', icon: Check },
+  { id: 'planner', labelKey: 'nav.planner', icon: CalendarDays },
+  { id: 'housing', labelKey: 'nav.housing', icon: Building2 },
+  { id: 'work', labelKey: 'nav.work', icon: BriefcaseBusiness },
+  { id: 'learning', labelKey: 'nav.learning', icon: GraduationCap },
+  { id: 'community', labelKey: 'nav.community', icon: Compass },
+  { id: 'map', labelKey: 'nav.map', icon: Map },
+  { id: 'assistant', labelKey: 'nav.assistant', icon: MessageCircle },
 ];
 
 const TOUR_STEPS = [
@@ -226,7 +233,7 @@ const TOUR_STEPS = [
   },
   {
     title: 'Explore your planning sections',
-    description: 'Open your Move checklist from the sidebar, then explore housing, work and income, learning, local essentials, and the map.',
+    description: 'Open your Move checklist and 30/90-day Move planner from the sidebar, then explore housing, work and income, learning, local essentials, and the map.',
     page: 'housing',
   },
   {
@@ -271,19 +278,23 @@ const movedResources = [
 ];
 
 const planningStarterSteps = [
-  { id: 'housing-costs', title: 'Estimate housing and move-in costs', detail: 'Compare rent, deposits, utilities, and temporary accommodation.', action: 'budget', actionLabel: 'Open rent estimator' },
-  { id: 'documents', title: 'Prepare important documents', detail: 'Make a private list of documents to bring or verify; do not upload them here.', action: 'learning', actionLabel: 'Browse destination guides' },
-  { id: 'healthcare', title: 'Plan healthcare access', detail: 'Check how to register for care, prescriptions, or urgent help at your destination.', action: 'community', actionLabel: 'Browse local essentials' },
-  { id: 'transport', title: 'Plan your first-week transport', detail: 'Note how you will reach housing and everyday services, then confirm routes and access needs.', action: 'map', actionLabel: 'Open map' },
-  { id: 'essentials', title: 'List first-week essentials', detail: 'Track groceries, pharmacies, childcare, and community support to find after arrival.', action: 'community', actionLabel: 'Browse local essentials' },
+  { id: 'housing-costs', title: 'Estimate housing and move-in costs', detail: 'Compare rent, deposits, utilities, and temporary accommodation.', action: 'budget', actionLabel: 'Open rent estimator', phase: 'before' },
+  { id: 'documents', title: 'Prepare important documents', detail: 'Make a private list of documents to bring or verify; do not upload them here.', action: 'learning', actionLabel: 'Browse destination guides', phase: 'before' },
+  { id: 'healthcare', title: 'Plan healthcare access', detail: 'Check how to register for care, prescriptions, or urgent help at your destination.', action: 'community', actionLabel: 'Browse local essentials', phase: 'first30' },
+  { id: 'transport', title: 'Plan your first-week transport', detail: 'Note how you will reach housing and everyday services, then confirm routes and access needs.', action: 'map', actionLabel: 'Open map', phase: 'before' },
+  { id: 'essentials', title: 'List first-week essentials', detail: 'Track groceries, pharmacies, childcare, and community support to find after arrival.', action: 'community', actionLabel: 'Browse local essentials', phase: 'first30' },
+  { id: 'local-services', title: 'Connect with local services', detail: 'Save links for the services and community groups you may want to contact.', action: 'community', actionLabel: 'Browse local essentials', phase: 'last60' },
+  { id: 'review-plan', title: 'Review your plan after settling in', detail: 'Update your budget and next steps based on your own experience.', action: 'planner', actionLabel: 'Open move planner', phase: 'last60' },
 ];
 
 const movedStarterSteps = [
-  { id: 'nearby-essentials', title: 'Find essentials near home', detail: 'Identify groceries, pharmacies, transit, and other places you may need regularly.', action: 'community', actionLabel: 'Browse local essentials' },
-  { id: 'healthcare', title: 'Set up healthcare access', detail: 'Check how local care, prescriptions, and urgent help work where you live.', action: 'community', actionLabel: 'Browse local essentials' },
-  { id: 'housing-costs', title: 'Review housing and utility costs', detail: 'Track rent, recurring bills, and any move-in costs that still need attention.', action: 'budget', actionLabel: 'Open rent estimator' },
-  { id: 'documents', title: 'Check address and document updates', detail: 'Verify whether local address registration or document updates apply to you.', action: 'learning', actionLabel: 'Browse destination guides' },
-  { id: 'work-support', title: 'Explore work and community support', detail: 'Note employment, education, language, or newcomer support you may want to find.', action: 'work', actionLabel: 'Explore work & income' },
+  { id: 'nearby-essentials', title: 'Find essentials near home', detail: 'Identify groceries, pharmacies, transit, and other places you may need regularly.', action: 'community', actionLabel: 'Browse local essentials', phase: 'first30' },
+  { id: 'healthcare', title: 'Set up healthcare access', detail: 'Check how local care, prescriptions, and urgent help work where you live.', action: 'community', actionLabel: 'Browse local essentials', phase: 'first30' },
+  { id: 'housing-costs', title: 'Review housing and utility costs', detail: 'Track rent, recurring bills, and any move-in costs that still need attention.', action: 'budget', actionLabel: 'Open rent estimator', phase: 'first30' },
+  { id: 'documents', title: 'Check address and document updates', detail: 'Verify whether local address registration or document updates apply to you.', action: 'learning', actionLabel: 'Browse destination guides', phase: 'first30' },
+  { id: 'work-support', title: 'Explore work and community support', detail: 'Note employment, education, language, or newcomer support you may want to find.', action: 'work', actionLabel: 'Explore work & income', phase: 'last60' },
+  { id: 'local-services', title: 'Build your local support list', detail: 'Keep useful community and public-service links together for later.', action: 'community', actionLabel: 'Browse local essentials', phase: 'last60' },
+  { id: 'review-plan', title: 'Review your budget and priorities', detail: 'Adjust your personal estimates and choose the next steps that matter to you.', action: 'planner', actionLabel: 'Open move planner', phase: 'last60' },
 ];
 
 const pageDetails = {
@@ -336,6 +347,7 @@ const pageDetails = {
 function App({ user, onSignOut }) {
   const activityStorageKey = `${ACTIVITY_STORAGE_KEY}.${user.uid}`;
   const tourStorageKey = `${TOUR_STORAGE_KEY}.${user.uid}`;
+  const interfacePreferencesKey = `${INTERFACE_PREFERENCES_KEY}.${user.uid}`;
   const initialDisplayName = user.displayName?.trim() || '';
   const initialNameDraft = capitalizeName(initialDisplayName);
   const [activePage, setActivePage] = useState('overview');
@@ -415,6 +427,9 @@ function App({ user, onSignOut }) {
   const [themeChoice, setThemeChoice] = useState('system');
   const [prefersDark, setPrefersDark] = useState(false);
   const [themeReady, setThemeReady] = useState(false);
+  const [interfacePreferences, setInterfacePreferences] = useState(DEFAULT_INTERFACE_PREFERENCES);
+  const [interfacePreferencesReady, setInterfacePreferencesReady] = useState(false);
+  const [interfacePreferencesError, setInterfacePreferencesError] = useState('');
   const watchId = useRef(null);
   const mapLookupController = useRef(null);
   const todayLabel = new Intl.DateTimeFormat('en-US', {
@@ -431,6 +446,13 @@ function App({ user, onSignOut }) {
   const effectiveTheme = themeChoice === 'system'
     ? (prefersDark ? 'dark' : 'light')
     : themeChoice;
+  const t = (key) => translate(interfacePreferences.locale, key);
+  const movePlannerStorageKey = createMovePlannerStorageKey(
+    user.uid,
+    moveStatus,
+    startingPlace.label,
+    destinationPlace.label,
+  );
 
   useEffect(() => {
     const media = window.matchMedia('(prefers-color-scheme: dark)');
@@ -455,6 +477,30 @@ function App({ user, onSignOut }) {
       setPrivacyNotice('Theme preference could not be saved in this browser.');
     }
   }, [themeChoice, themeReady]);
+
+  useEffect(() => {
+    try {
+      setInterfacePreferences(readInterfacePreferences(localStorage, interfacePreferencesKey));
+      setInterfacePreferencesError('');
+    } catch (error) {
+      setInterfacePreferencesError(error.message);
+    } finally {
+      setInterfacePreferencesReady(true);
+    }
+  }, [interfacePreferencesKey]);
+
+  useEffect(() => {
+    if (!interfacePreferencesReady || interfacePreferencesError) return;
+    try {
+      localStorage.setItem(interfacePreferencesKey, JSON.stringify(interfacePreferences));
+    } catch {
+      setInterfacePreferencesError('Accessibility preferences could not be saved in this browser.');
+    }
+  }, [interfacePreferences, interfacePreferencesError, interfacePreferencesKey, interfacePreferencesReady]);
+
+  useEffect(() => {
+    document.documentElement.lang = interfacePreferences.locale;
+  }, [interfacePreferences.locale]);
 
   useEffect(() => {
     let completed = false;
@@ -923,7 +969,12 @@ function App({ user, onSignOut }) {
   }
 
   return (
-    <div className="app-shell" data-theme={effectiveTheme}>
+    <div
+      className="app-shell"
+      data-theme={effectiveTheme}
+      data-text-size={interfacePreferences.textSize}
+      data-reduced-motion={interfacePreferences.reduceMotion ? 'true' : 'false'}
+    >
       {mobileNavOpen && <button className="nav-scrim" aria-label="Close navigation" onClick={() => setMobileNavOpen(false)} />}
       <aside className={`sidebar ${mobileNavOpen ? 'sidebar-open' : ''}`}>
         <div className="brand-lockup">
@@ -933,9 +984,9 @@ function App({ user, onSignOut }) {
         </div>
         <div className="nav-label">YOUR SPACE</div>
         <nav className="side-nav" aria-label="Main navigation">
-          {navigation.map(({ id, label, icon: Icon }) => (
+          {navigation.map(({ id, labelKey, icon: Icon }) => (
             <button key={id} className={`nav-item ${activePage === id ? 'active' : ''}`} aria-current={activePage === id ? 'page' : undefined} onClick={() => navigate(id)}>
-              <Icon size={18} strokeWidth={1.9} /><span>{label}</span>
+              <Icon size={18} strokeWidth={1.9} /><span>{t(labelKey)}</span>
               {id === 'overview' && <span className="nav-dot" />}
             </button>
           ))}
@@ -966,7 +1017,7 @@ function App({ user, onSignOut }) {
               <Home size={14} /><span>Home</span>
             </button>
             <span className="crumb-slash">/</span>
-            <strong>{isOverview ? 'Overview' : activePage === 'preferences' ? 'Preferences' : navigation.find((item) => item.id === activePage)?.label}</strong>
+            <strong>{isOverview ? t('nav.overview') : activePage === 'preferences' ? 'Preferences' : t(navigation.find((item) => item.id === activePage)?.labelKey || '')}</strong>
           </div>
           <div className="topbar-actions">
             <LocationPicker location={location} onSelectLocation={selectLocation} compact />
@@ -1190,13 +1241,27 @@ function App({ user, onSignOut }) {
                 <section className="onboarding-card checklist-setup-card">
                   <span className="section-kicker">MAKE IT PERSONAL</span>
                   <h2>Start with your moving status and route.</h2>
-                  <p>Choose whether you are planning a move or have already moved, then select both places. Your five-step checklist will be tailored to that route.</p>
+                  <p>Choose whether you are planning a move or have already moved, then select both places. Your checklist and 30/90-day timeline will be tailored to that route.</p>
                   <button className="primary-button" onClick={() => navigate('overview')}>
                     Set up my checklist <ArrowRight size={16} />
                   </button>
                 </section>
               )}
             </section>
+          ) : activePage === 'planner' ? (
+            <MovePlanner
+              key={movePlannerStorageKey}
+              storageKey={movePlannerStorageKey}
+              moveStatus={moveStatus}
+              destination={destinationPlace.label}
+              steps={starterChecklist}
+              completedStepIds={completedStarterSteps}
+              onToggleStep={toggleStarterStep}
+              storageMessage={starterChecklistStorageMessage}
+              currency={currencyForPlace(destinationPlace)}
+              locale={interfacePreferences.locale}
+              onSetupRoute={() => navigate('overview')}
+            />
           ) : activePage === 'map' ? (
             <MapPage
               location={location}
@@ -1263,6 +1328,22 @@ function App({ user, onSignOut }) {
               onThemeChange={setThemeChoice}
               onReplayTour={startTour}
               tourStorageError={tourStorageError}
+              locale={interfacePreferences.locale}
+              onLocaleChange={(locale) => {
+                setInterfacePreferences((current) => ({ ...current, locale }));
+                setInterfacePreferencesError('');
+              }}
+              textSize={interfacePreferences.textSize}
+              onTextSizeChange={(textSize) => {
+                setInterfacePreferences((current) => ({ ...current, textSize }));
+                setInterfacePreferencesError('');
+              }}
+              reduceMotion={interfacePreferences.reduceMotion}
+              onReduceMotionChange={(reduceMotion) => {
+                setInterfacePreferences((current) => ({ ...current, reduceMotion }));
+                setInterfacePreferencesError('');
+              }}
+              preferencesError={interfacePreferencesError}
             />
           ) : (
             <SectionPage page={page} onBudget={() => setShowBudget(true)} search={search} setSearch={setSearch} />
@@ -2628,6 +2709,13 @@ function PreferencesPage({
   onThemeChange,
   onReplayTour,
   tourStorageError,
+  locale,
+  onLocaleChange,
+  textSize,
+  onTextSizeChange,
+  reduceMotion,
+  onReduceMotionChange,
+  preferencesError,
 }) {
   return <section className="section-page preferences-page">
     <div className="section-hero"><div className="section-hero-copy"><div className="eyebrow"><span className="eyebrow-line" /> YOUR EXPERIENCE</div><h1>Make SettleUp feel like yours.</h1><p>Keep your profile and starting location up to date as your plans change.</p></div><div className="section-hero-icon"><Settings size={46} strokeWidth={1.35} /></div></div>
@@ -2643,6 +2731,28 @@ function PreferencesPage({
         <button type="button" className={themeChoice === 'dark' ? 'selected' : ''} aria-pressed={themeChoice === 'dark'} onClick={() => onThemeChange('dark')}><Moon size={16} /> Dark</button>
         <button type="button" className={themeChoice === 'system' ? 'selected' : ''} aria-pressed={themeChoice === 'system'} onClick={() => onThemeChange('system')}><Monitor size={16} /> System</button>
       </div>
+    </div>
+    <div className="preferences-card">
+      <div className="preferences-heading"><div className="title-icon budget-icon"><BookOpen size={18} /></div><div><h2>{translate(locale, 'preferences.language')}</h2><p>{translate(locale, 'preferences.languageBody')}</p></div></div>
+      <label className="input-label" htmlFor="interface-language">{translate(locale, 'preferences.language')}</label>
+      <select id="interface-language" value={locale} onChange={(event) => onLocaleChange(event.target.value)}>
+        {SUPPORTED_LOCALES.map(({ id, label }) => <option value={id} key={id}>{label}</option>)}
+      </select>
+      <p className="move-planner-footnote">{translate(locale, 'planner.translationNote')}</p>
+    </div>
+    <div className="preferences-card">
+      <div className="preferences-heading"><div className="title-icon budget-icon"><Settings size={18} /></div><div><h2>{translate(locale, 'preferences.accessibility')}</h2><p>Adjust readability and motion for this device.</p></div></div>
+      <label className="input-label" htmlFor="interface-text-size">{translate(locale, 'preferences.textSize')}</label>
+      <select id="interface-text-size" value={textSize} onChange={(event) => onTextSizeChange(event.target.value)}>
+        <option value="normal">{translate(locale, 'preferences.normal')}</option>
+        <option value="large">{translate(locale, 'preferences.large')}</option>
+        <option value="larger">{translate(locale, 'preferences.larger')}</option>
+      </select>
+      <label className="accessibility-toggle">
+        <input type="checkbox" checked={reduceMotion} onChange={(event) => onReduceMotionChange(event.target.checked)} />
+        <span>{translate(locale, 'preferences.reduceMotion')}</span>
+      </label>
+      {preferencesError && <p className="profile-save-message error" role="alert">{preferencesError}</p>}
     </div>
     <div className="preferences-card"><div className="preferences-heading"><div className="title-icon budget-icon"><RefreshCw size={18} /></div><div><h2>App tour</h2><p>Want a refresher? Walk through the main parts of SettleUp again.</p></div></div>
       <button className="secondary-button tour-replay-button" onClick={onReplayTour}><RefreshCw size={15} /> Take the tour again</button>

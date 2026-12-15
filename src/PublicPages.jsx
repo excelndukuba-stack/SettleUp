@@ -29,18 +29,18 @@ import './public.css';
 const features = [
   {
     icon: MapPin,
-    title: 'Get oriented',
-    detail: 'Explore a destination, compare places, and find a practical starting point.',
+    title: 'Plan the first 90 days',
+    detail: 'Turn a move into manageable phases with a flexible timeline and personal checklist.',
   },
   {
     icon: House,
-    title: 'Plan the move',
-    detail: 'Think through housing, work, everyday services, and arrival costs.',
+    title: 'Understand your costs',
+    detail: 'Organize monthly and one-time expenses in a budget built from your own estimates.',
   },
   {
     icon: Sparkles,
-    title: 'Find your next step',
-    detail: 'Use the local AI guide for general planning help and optional web sources.',
+    title: 'Keep useful sources together',
+    detail: 'Save HTTPS links with your own labels and review dates; SettleUp does not verify them for you.',
   },
 ];
 
@@ -59,10 +59,12 @@ function PublicLayout({ children, user }) {
             <InstallAppButton className="install-app-control--public" />
             {user
               ? <Link className="public-nav-cta" to="/app">Open the app <ArrowRight size={15} /></Link>
-              : <>
-                  <Link to="/login">Log in</Link>
-                  <Link className="public-nav-cta" to="/signup">Sign up <ArrowRight size={15} /></Link>
-                </>}
+              : auth
+                ? <>
+                    <Link to="/login">Log in</Link>
+                    <Link className="public-nav-cta" to="/signup">Sign up <ArrowRight size={15} /></Link>
+                  </>
+                : <Link className="public-nav-cta" to="/about">Explore preview <ArrowRight size={15} /></Link>}
           </nav>
         </div>
       </header>
@@ -89,12 +91,16 @@ export function LandingPage({ user }) {
             <h1>Your next chapter starts with a plan.</h1>
             <p>SettleUp brings practical moving and settling-in tools together, so you can explore a new place and work out your next steps at your own pace.</p>
             <div className="public-hero-actions">
-              <Link className="public-button public-button-primary" to={user ? '/app' : '/signup'}>
-                {user ? 'Open SettleUp' : 'Create your account'} <ArrowRight size={17} />
+              <Link className="public-button public-button-primary" to={user ? '/app' : auth ? '/signup' : '/about'}>
+                {user ? 'Open SettleUp' : auth ? 'Create your account' : 'Explore the preview'} <ArrowRight size={17} />
               </Link>
               <Link className="public-button public-button-secondary" to="/about">Get to know us</Link>
             </div>
-            <span className="public-hero-note"><ShieldCheck size={15} /> No pressure to have everything figured out before you begin.</span>
+            <span className="public-hero-note"><ShieldCheck size={15} />
+              {auth
+                ? 'Your plan is saved in this browser, not synced to a cloud account.'
+                : 'This public preview is for exploring; account sign-in is not connected here yet.'}
+            </span>
           </div>
           <div className="public-hero-art" aria-hidden="true">
             <div className="public-art-sun" />
@@ -157,17 +163,17 @@ export function AboutPage({ user }) {
           <article className="public-about-card">
             <span className="public-feature-icon public-feature-icon-2"><Sparkles size={20} /></span>
             <h2>The SettleUp guide</h2>
-            <p>The guide uses Ollama on the computer hosting this prototype. Optional Brave searches can add web sources; those searches use a separate allowance.</p>
+            <p>Hosted AI is not enabled. The guide offers general planning help; if you choose to find current sources, the selected topic and location may be sent to a search provider. Search requires a configured backend and is subject to limits.</p>
           </article>
           <article className="public-about-card">
             <span className="public-feature-icon public-feature-icon-1"><LockKeyhole size={20} /></span>
             <h2>Privacy and outside services</h2>
-            <p>Some features contact services such as place search, currency rates, maps, or Brave. Search terms and selected locations may be sent to the service used for that feature.</p>
+            <p>Your planner dates, checklist, budget, and saved links stay in this browser and are not synced to a cloud account. Place search, currency, maps, and any requested web search may contact their respective providers.</p>
           </article>
           <article className="public-about-card">
             <span className="public-feature-icon public-feature-icon-0"><ShieldCheck size={20} /></span>
             <h2>Know what it is—and isn’t</h2>
-            <p>Search results may be incomplete or out of date, and SettleUp does not independently verify every listing. Confirm legal, financial, housing, and public-service details with official sources.</p>
+            <p>Search results and links you save are not independently verified. Confirm legal, financial, housing, and public-service details with the relevant official source.</p>
           </article>
         </section>
 
@@ -177,8 +183,8 @@ export function AboutPage({ user }) {
             <h2>Start with what matters to you.</h2>
             <p>SettleUp is a prototype. Its tools are meant to help you organize research—not make decisions for you or replace trusted local advice.</p>
           </div>
-          <Link className="public-button public-button-primary" to={user ? '/app' : '/signup'}>
-            {user ? 'Open the app' : 'Get started'} <ArrowRight size={17} />
+          <Link className="public-button public-button-primary" to={user ? '/app' : auth ? '/signup' : '/'}>
+            {user ? 'Open the app' : auth ? 'Get started' : 'Explore the preview'} <ArrowRight size={17} />
           </Link>
         </section>
       </main>
